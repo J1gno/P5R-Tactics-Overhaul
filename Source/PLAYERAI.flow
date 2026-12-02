@@ -40,6 +40,7 @@ int gBossKeepHunger;     // 1 on Execurobo MDL-ED (preserve Hunger)
 int gBossNoKarn;         // 1 on Reaper / Lavenza (forbid Karn & Life Wall)
 int gBossNoTetra;        // 1 on Shido P1 (forbid Tetrakarn & Life Wall)
 int gBossAilmentOk;      // 1 on Lavenza P2 / Kaneshiro P3 bodyguards
+int gBossCritPhase;      // 1 on Lavenza P3 (mandatory Critical hit phase)
 
 int gCapRez;             // Dynamic capability flags scanned from usable skills
 int gCapAoeHeal;
@@ -207,6 +208,7 @@ void InitTurnContext()
     gBossNoKarn = 0;
     gBossNoTetra = 0;
     gBossAilmentOk = 0;
+    gBossCritPhase = 0;
     gCapRez = 0;
     gCapAoeHeal = 0;
     gCapStHeal = 0;
@@ -253,6 +255,10 @@ void AssessBattleState()
     if (((AI_CHK_ENID(464) == 1) && (GET_COUNT(318) == 2)) || (AI_CHK_ENID(522) == 1) || (AI_CHK_ENID(523) == 1))
     {
         gBossAilmentOk = 1; // Lavenza Phase 2 or Kaneshiro Phase 3 bodyguards
+    }
+    if ((AI_CHK_ENID(464) == 1) && (GET_COUNT(318) == 3))
+    {
+        gBossCritPhase = 1; // Lavenza Phase 3: Critical hit required every turn
     }
 
     if (gBossKeepHunger == 1)
@@ -1451,12 +1457,16 @@ int TryTechnicalExploit(int allowSpSkills)
         return 0;
     }
 
-    // Prevent native AI_ACT_TECHNICAL() from reflecting into active barriers
+    // Prevent native AI_ACT_TECHNICAL() from hitting barriers, Shock contact spread, or Disaster Shadow AoE traps
+    if (gIsDisasterPresent == 1)
+    {
+        return 0;
+    }
     if ((AI_CHK_ENHOJO(0x8000) == 1) && (gCapPhys == 0))
     {
         return 0;
     }
-    if ((AI_CHK_ENHOJO(0x4000) == 1) && (gCapMagic == 0))
+    if (((AI_CHK_ENHOJO(0x4000) == 1) || (AI_CHK_ENBAD(0x04) == 1)) && (gCapMagic == 0))
     {
         return 0;
     }
@@ -2179,7 +2189,7 @@ int TrySafePhysHighSkill(int physHpFloor)
             CommitSkillTarget(skillId, uid);
             return 1;
         }
-        if ((AI_CHK_ENHOJO(0x4000) == 0) && (AI_CHK_ENBAD(0x04) == 0))
+        if ((AI_CHK_ENHOJO(0x4000) == 0) && (AI_CHK_ENBAD(0x04) == 0) && (AI_CHK_ENHANSYA(0) == 0) && (AI_CHK_ENKYUSYU(0) == 0) && (AI_CHK_ENMUKOU(0) == 0))
         {
             res = AI_ACT_HIGHSKILL(4);
             if ((res != -1) && (res != 0))
@@ -2205,28 +2215,30 @@ int TrySafeMagicHighSkill()
         return 0;
     }
 
-    // 1. Pure-Magic native macros ONLY when no Makarakarn is active on the field
-    if (AI_CHK_ENHOJO(0x8000) == 0)
+    // 1. Per-element AoE-safe scan (NEVER casts AoE magic if any enemy Drains, Repels, Nulls, or Makarakarns that element!)
+    if ((gEnemyCount >= 2) && (gSingleTargetOnly == 0) && (gIsDisasterPresent == 0))
     {
-        if ((gEnemyCount >= 2) && (gSingleTargetOnly == 0) && (gIsDisasterPresent == 0))
+        attr = 2;
+        while (attr <= 9)
         {
-            res = AI_ACT_HIGHSKILL(1); // Pure AoE Magic
-            if ((res != -1) && (res != 0))
+            if ((AI_CHK_MYATTRSKIL(attr) == 1) && (IsAoESafeForAttr(attr) == 1))
             {
-                gDecisionState = 2;
-                return 1;
+                uid = FindSafeTargetForAttr(attr, 1);
+                if (uid != -1)
+                {
+                    skillId = AI_GET_UNIBESTATTRSKIL(uid, attr, 0);
+                    if (skillId > 0)
+                    {
+                        CommitSkillTarget(skillId, uid);
+                        return 1;
+                    }
+                }
             }
-        }
-
-        res = AI_ACT_HIGHSKILL(3); // Pure ST Magic
-        if ((res != -1) && (res != 0))
-        {
-            gDecisionState = 2;
-            return 1;
+            attr = attr + 1;
         }
     }
 
-    // 2. Per-target safe ST elemental scan (bypasses Makarakarn on one enemy to hit an unshielded enemy!)
+    // 2. Per-target safe ST elemental scan (bypasses Makarakarn & mixed-wave immunities!)
     attr = 2;
     while (attr <= 9)
     {
@@ -2244,6 +2256,119 @@ int TrySafeMagicHighSkill()
             }
         }
         attr = attr + 1;
+    }
+
+    // 3. Pure ST Magic macro fallback ONLY when no Makarakarn is active
+    if (AI_CHK_ENHOJO(0x8000) == 0)
+    {
+        res = AI_ACT_HIGHSKILL(3);
+        if ((res != -1) && (res != 0))
+        {
+            gDecisionState = 2;
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
+int TryCriticalHitPlay(int physHpFloor)
+{
+    int uid;
+
+    // Active on Lavenza Phase 3 (mandatory Crit) or Treasure Demon encounters
+    if ((gBossCritPhase == 0) && (gIsTreasurePresent == 0))
+    {
+        return 0;
+    }
+
+    // 1. Crit-rate boosters first if not already active (Brave Step 303, Revolution 366, Rebellion 365)
+    if (gBattleLock != 3)
+    {
+        if ((AI_CHK_MYABLESKIL(303) == 1) && (AI_GET_UNIHOJO_OFF_FR(0x1000) != -1))
+        {
+            CommitSkillTarget(303, gActorUid);
+            return 1;
+        }
+        if ((AI_CHK_MYABLESKIL(366) == 1) && (AI_CHK_FRHOJO(0x2000) == 0))
+        {
+            CommitSkillTarget(366, gActorUid);
+            return 1;
+        }
+        if ((AI_CHK_MYABLESKIL(365) == 1) && (AI_CHK_MYHOJO(0x1000) == 0))
+        {
+            CommitSkillTarget(365, gActorUid);
+            return 1;
+        }
+    }
+
+    // 2. High-Crit Gun & Phys skills (strictly barrier/Shock/affinity validated!)
+    if ((gBattleLock != 1) && (gIsNoPhysZone == 0) && (gHpPct >= physHpFloor))
+    {
+        if (AI_CHK_MYABLESKIL(226) == 1) // One-shot Kill (Gun high crit)
+        {
+            uid = FindSafeTargetForAttr(1, 1);
+            if (uid != -1)
+            {
+                CommitSkillTarget(226, uid);
+                return 1;
+            }
+        }
+        if ((AI_CHK_MYABLESKIL(291) == 1) && ((IsAoESafeForAttr(0) == 1) || (gEnemyCount == 1))) // Miracle Rush
+        {
+            uid = FindSafeTargetForAttr(0, 1);
+            if (uid != -1)
+            {
+                CommitSkillTarget(291, uid);
+                return 1;
+            }
+        }
+        if (AI_CHK_MYABLESKIL(213) == 1) // Sword Dance
+        {
+            uid = FindSafeTargetForAttr(0, 1);
+            if (uid != -1)
+            {
+                CommitSkillTarget(213, uid);
+                return 1;
+            }
+        }
+        if (AI_CHK_MYABLESKIL(206) == 1) // Miracle Punch
+        {
+            uid = FindSafeTargetForAttr(0, 1);
+            if (uid != -1)
+            {
+                CommitSkillTarget(206, uid);
+                return 1;
+            }
+        }
+        if (AI_CHK_MYABLESKIL(205) == 1) // Lucky Punch
+        {
+            uid = FindSafeTargetForAttr(0, 1);
+            if (uid != -1)
+            {
+                CommitSkillTarget(205, uid);
+                return 1;
+            }
+        }
+    }
+
+    return 0;
+}
+
+int TryLowHpTrashFinisher()
+{
+    if ((gIsBossBattle == 1) || (gDisableFinisher == 1) || (gEnemyCount != 1) || (gThreatLevel >= 2))
+    {
+        return 0;
+    }
+
+    // Do not burn heavy SP spells on a single dying trash enemy (<= 20% HP)
+    if (AI_CHK_ENHP(20) == 1)
+    {
+        if (TrySafeFinisherOrFreeAttack() == 1)
+        {
+            return 1;
+        }
     }
 
     return 0;
@@ -2592,7 +2717,7 @@ void RunTactic_Balanced()
         }
     }
 
-    // 5. Forced Ailment Encounter Priority (BIT 451)
+    // 5. Forced Ailment Encounter Priority (BIT 451) & Lavenza P3 / Treasure Demon Crit Focus
     if (gForceAilmentPrio == 1)
     {
         if (TryAilmentPlay() == 1)
@@ -2600,11 +2725,31 @@ void RunTactic_Balanced()
             return;
         }
     }
+    if (gBossCritPhase == 1)
+    {
+        if (TryCriticalHitPlay(35) == 1)
+        {
+            return;
+        }
+    }
 
-    // 6. Knockdown / Technical Exploitation
+    // 6. Zero-SP Low-HP Trash Finisher (prevents burning heavy SP on a dying non-boss foe)
+    if (TryLowHpTrashFinisher() == 1)
+    {
+        return;
+    }
+
+    // 7. Knockdown / Technical / Treasure Crit Exploitation
     if (TryKnockdownWeakness(allowSp, 45) == 1)
     {
         return;
+    }
+    if (gIsTreasurePresent == 1)
+    {
+        if (TryCriticalHitPlay(45) == 1)
+        {
+            return;
+        }
     }
     if (TryTechnicalExploit(allowSp) == 1)
     {
@@ -2707,10 +2852,24 @@ void RunTactic_Offense()
         return;
     }
 
-    // 5. Knockdown -> Technical -> Spend Charge/Concentrate -> Setup Charge/Concentrate -> Best Offense
+    // 5. Lavenza P3 Crit Phase -> Knockdown -> Treasure Crit -> Technical -> Burst
+    if (gBossCritPhase == 1)
+    {
+        if (TryCriticalHitPlay(35) == 1)
+        {
+            return;
+        }
+    }
     if (TryKnockdownWeakness(1, 35) == 1)
     {
         return;
+    }
+    if (gIsTreasurePresent == 1)
+    {
+        if (TryCriticalHitPlay(35) == 1)
+        {
+            return;
+        }
     }
     if (TryTechnicalExploit(1) == 1)
     {

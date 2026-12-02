@@ -8,4 +8,10 @@
   - Weighted Baton Pass targeting prioritizing emergency revives, critical heals, barrier-safe weakness knockdowns, Technical follow-ups (including *Knowing the Heart*), primed Charge/Concentrate bursts, and Wild Card flexibility.
   - Multi-affinity safety checks preventing allies from attacking into Shock, Tetrakarn, Makarakarn, Repel, Drain, Null, or Disaster Shadow AoE traps, even during scripted Guard lockouts.
   - Distinct, deterministic behavior across all four Tactics orders (*Act Freely*, *Full Assault*, *Conserve SP*, and *Heal / Support*).
-  - Full boss and special encounter awareness (*Execurobo*, *Reaper*, *Shido*, *Lavenza*, Royal *Kaneshiro* Phase 3, *Piggytron*, Disaster Shadows, and Treasure Demons).
+  - Full boss and special encounter awareness (*Execurobo*, *Reaper*, *Shido*, *Lavenza* Phases 2 & 3, Royal *Kaneshiro* Phase 3, *Piggytron*, Disaster Shadows, and Treasure Demons).
+- Fixes frustrating vanilla Persona 5 Royal party AI bugs:
+  - Fixes broken vanilla healing priority and dead Salvation checks.
+  - Fixes vanilla's broken Disaster Shadow check so allies never detonate Disaster Shadows with AoE skills, Technicals, or AoE Guns.
+  - Stops allies from casting AoE magic or physical skills into mixed waves where an enemy Drains, Repels, Nulls, has Tetrakarn/Makarakarn, or spreads Shock on contact.
+  - Fixes vanilla ignoring 3rd-Semester unique skills, Will Seed ring skills, and Critical-hit skills needed for Treasure Demons and *Lavenza* Phase 3.
+  - Prevents allies from burning heavy SP spells on a single dying non-boss enemy when a free Melee or Gun attack finishes the fight.

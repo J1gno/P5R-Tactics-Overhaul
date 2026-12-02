@@ -1208,71 +1208,24 @@ int TryStatusCure(int urgentOnly)
         return 1;
     }
 
-    // 2. Group-specific cures (cheaper 4-8 SP cures before universal 12-SP Amrita Shower)
-    if ((patraMask != 0) && (AI_CHK_FRBAD(patraMask) == 1))
-    {
-        targetUid = FindAfflictedAlly(patraMask);
-        if ((AI_GET_FRBAD_ON(patraMask) >= 2) && (AI_CHK_MYABLESKIL(330) == 1))
-        {
-            CommitSkillTarget(330, targetUid);
-            return 1;
-        }
-        if ((afflictedCount == 1) && (AI_CHK_MYABLESKIL(325) == 1))
-        {
-            CommitSkillTarget(325, targetUid);
-            return 1;
-        }
-        if ((afflictedCount == 1) && (AI_CHK_MYABLESKIL(330) == 1))
-        {
-            CommitSkillTarget(330, targetUid);
-            return 1;
-        }
-    }
-
-    if ((energyMask != 0) && (AI_CHK_FRBAD(energyMask) == 1))
-    {
-        targetUid = FindAfflictedAlly(energyMask);
-        if ((AI_GET_FRBAD_ON(energyMask) >= 2) && (AI_CHK_MYABLESKIL(327) == 1))
-        {
-            CommitSkillTarget(327, targetUid);
-            return 1;
-        }
-        if ((afflictedCount == 1) && (AI_CHK_MYABLESKIL(328) == 1))
-        {
-            CommitSkillTarget(328, targetUid);
-            return 1;
-        }
-        if ((afflictedCount == 1) && (AI_CHK_MYABLESKIL(327) == 1))
-        {
-            CommitSkillTarget(327, targetUid);
-            return 1;
-        }
-    }
-
-    if ((elemMask != 0) && (AI_CHK_FRBAD(elemMask) == 1))
-    {
-        targetUid = FindAfflictedAlly(elemMask);
-        if ((AI_GET_FRBAD_ON(elemMask) >= 2) && (AI_CHK_MYABLESKIL(331) == 1))
-        {
-            CommitSkillTarget(331, targetUid);
-            return 1;
-        }
-        if ((afflictedCount == 1) && (AI_CHK_MYABLESKIL(329) == 1))
-        {
-            CommitSkillTarget(329, targetUid);
-            return 1;
-        }
-        if ((afflictedCount == 1) && (AI_CHK_MYABLESKIL(331) == 1))
-        {
-            CommitSkillTarget(331, targetUid);
-            return 1;
-        }
-    }
-
-    // 3. Universal cures (AoE first when 2+ afflicted across mixed groups, else ST then AoE)
-    targetUid = FindAfflictedAlly(scanMask);
+    // 2. Group-specific AoE cures first (cheaper 8-SP cures before 12-SP Amrita Shower)
     if (afflictedCount >= 2)
     {
+        if ((patraMask != 0) && (AI_CHK_MYABLESKIL(330) == 1) && (AI_GET_FRBAD_ON(patraMask) >= 2))
+        {
+            CommitSkillTarget(330, FindAfflictedAlly(patraMask));
+            return 1;
+        }
+        if ((energyMask != 0) && (AI_CHK_MYABLESKIL(327) == 1) && (AI_GET_FRBAD_ON(energyMask) >= 2))
+        {
+            CommitSkillTarget(327, FindAfflictedAlly(energyMask));
+            return 1;
+        }
+        if ((elemMask != 0) && (AI_CHK_MYABLESKIL(331) == 1) && (AI_GET_FRBAD_ON(elemMask) >= 2))
+        {
+            CommitSkillTarget(331, FindAfflictedAlly(elemMask));
+            return 1;
+        }
         if (AI_CHK_MYABLESKIL(186) == 1) // Wings of Wisdom (rk=0)
         {
             CommitSkillTarget(186, targetUid);
@@ -1284,6 +1237,55 @@ int TryStatusCure(int urgentOnly)
             return 1;
         }
     }
+
+    // 3. Single-target (and fallback AoE) group cures — works even when 2+ allies have mixed ailments in early game!
+    if ((patraMask != 0) && (AI_CHK_FRBAD(patraMask) == 1))
+    {
+        targetUid = FindAfflictedAlly(patraMask);
+        if (AI_CHK_MYABLESKIL(325) == 1)
+        {
+            CommitSkillTarget(325, targetUid);
+            return 1;
+        }
+        if (AI_CHK_MYABLESKIL(330) == 1)
+        {
+            CommitSkillTarget(330, targetUid);
+            return 1;
+        }
+    }
+
+    if ((energyMask != 0) && (AI_CHK_FRBAD(energyMask) == 1))
+    {
+        targetUid = FindAfflictedAlly(energyMask);
+        if (AI_CHK_MYABLESKIL(328) == 1)
+        {
+            CommitSkillTarget(328, targetUid);
+            return 1;
+        }
+        if (AI_CHK_MYABLESKIL(327) == 1)
+        {
+            CommitSkillTarget(327, targetUid);
+            return 1;
+        }
+    }
+
+    if ((elemMask != 0) && (AI_CHK_FRBAD(elemMask) == 1))
+    {
+        targetUid = FindAfflictedAlly(elemMask);
+        if (AI_CHK_MYABLESKIL(329) == 1)
+        {
+            CommitSkillTarget(329, targetUid);
+            return 1;
+        }
+        if (AI_CHK_MYABLESKIL(331) == 1)
+        {
+            CommitSkillTarget(331, targetUid);
+            return 1;
+        }
+    }
+
+    // 4. Universal cures (ST then AoE)
+    targetUid = FindAfflictedAlly(scanMask);
     if (AI_CHK_MYABLESKIL(315) == 1)
     {
         CommitSkillTarget(315, targetUid);
@@ -2002,10 +2004,11 @@ int ActorHasPhysAilmentSkill()
 {
     int sid;
 
+    // 260..278 (excluding unused slot 269) are all Phys/Gun ailment skills per SKILL.TBL
     sid = 260;
     while (sid <= 278)
     {
-        if ((sid != 264) && (sid != 269) && (sid != 274))
+        if (sid != 269)
         {
             if (AI_CHK_MYABLESKIL(sid) == 1)
             {
@@ -2037,10 +2040,13 @@ int TryAilmentPlay()
         return 0;
     }
 
-    // Protect against native AI_ACT_BADSKILL() throwing physical/gun ailment skills into Tetrakarn (0x4000)
-    if ((AI_CHK_ENHOJO(0x4000) == 1) && (ActorHasPhysAilmentSkill() == 1))
+    // Protect against native AI_ACT_BADSKILL() firing Phys/Gun ailment skills into Tetrakarn, Shock, Disaster Shadows, or Phys immunities
+    if (ActorHasPhysAilmentSkill() == 1)
     {
-        return 0;
+        if ((AI_CHK_ENHOJO(0x4000) == 1) || (AI_CHK_ENBAD(0x04) == 1) || (gIsDisasterPresent == 1) || (AI_CHK_ENHANSYA(0) == 1) || (AI_CHK_ENKYUSYU(0) == 1) || (AI_CHK_ENMUKOU(0) == 1))
+        {
+            return 0;
+        }
     }
 
     if (AI_ACT_BADSKILL() != -1)
@@ -2319,8 +2325,8 @@ int TryCriticalHitPlay(int physHpFloor, int allowSpBuffs)
 {
     int uid;
 
-    // Active on Lavenza Phase 3 (mandatory Crit) or Treasure Demon encounters
-    if ((gBossCritPhase == 0) && (gIsTreasurePresent == 0))
+    // Active on Lavenza Phase 3 (mandatory Crit) or Treasure Demon encounters while enemies are still standing
+    if ((gStandingCount <= 0) || ((gBossCritPhase == 0) && (gIsTreasurePresent == 0)))
     {
         return 0;
     }
@@ -2606,10 +2612,10 @@ int TrySafeFinisherOrFreeAttack()
         }
     }
 
-    // 2. Treasure Demon focus (try Gun or safe Phys crit/melee)
+    // 2. Treasure Demon focus (safe Gun only — never shoots Gun-Repel/Drain/Null/Resist Treasure Demons!)
     if ((gIsTreasurePresent == 1) && (gBattleLock != 1))
     {
-        if ((AI_GET_BULLET() > 0) && (AI_CHK_ENHOJO(0x4000) == 0))
+        if ((AI_GET_BULLET() > 0) && (AI_CHK_ENHOJO(0x4000) == 0) && (AI_CHK_ENHANSYA(1) == 0) && (AI_CHK_ENKYUSYU(1) == 0) && (AI_CHK_ENMUKOU(1) == 0) && (AI_CHK_ENRESIST(1) == 0))
         {
             if ((gCapAoeGun == 0) || (IsAoESafeForAttr(1) == 1) || (gEnemyCount == 1))
             {

@@ -156,6 +156,10 @@
       "RepositoryName": "P5R-Tactics-Overhaul",
       "UseReleaseTag": true,
       "AssetFileName": "p5rpc_tacticsoverhaul1_0_0.7z"
+    },
+    "GameBanana": {
+      "ItemType": "Mod",
+      "ItemId": 749656
     }
   },
   "IsUniversalMod": false,

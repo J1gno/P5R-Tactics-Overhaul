@@ -756,17 +756,15 @@ int TryWeightedBatonPass(int tacticMode)
                     }
                 }
 
+                allyIsPhysOnly = 0;
+                if ((id == 2) || (id == 5) || (id == 10))
+                {
+                    allyIsPhysOnly = 1;
+                }
+
                 // Factor C: Standing Weakness Knockdown (+80, barrier-verified!)
                 if ((gStandingCount > 0) && (AI_CHK_ABLEWEAK(id) == 1))
                 {
-                    // Guard against Makarakarn trapping Magic-only allies (Ann=4, Morgana=3, Makoto=6, Haru=7)
-                    // and Tetrakarn trapping Phys-focused allies (Ryuji=2, Yusuke=5, Sumire=10)
-                    allyIsPhysOnly = 0;
-                    if ((id == 2) || (id == 5) || (id == 10))
-                    {
-                        allyIsPhysOnly = 1;
-                    }
-
                     if ((hasMagicReflect == 0) || (allyIsPhysOnly == 1) || (id == 1))
                     {
                         if ((hasPhysReflect == 0) || (allyIsPhysOnly == 0))
@@ -776,10 +774,13 @@ int TryWeightedBatonPass(int tacticMode)
                     }
                 }
 
-                // Factor D: Live Technical Combo Follow-up (+65, includes Knowing the Heart natively)
+                // Factor D: Live Technical Combo Follow-up (+65, barrier & Shock verified, includes Knowing the Heart natively)
                 if ((AI_CHK_FRIDTECH(id) == 1) && (hasMagicReflect == 0))
                 {
-                    score = score + 65;
+                    if ((allyIsPhysOnly == 0) || ((hasPhysReflect == 0) && (AI_CHK_ENBAD(0x04) == 0)))
+                    {
+                        score = score + 65;
+                    }
                 }
 
                 // Factor E: Primed Charge / Concentrate Burst Ready (+55)
@@ -961,7 +962,6 @@ int TryPartyHealing(int stThreshold, int aoeThreshold, int conserveMode)
     int targetPct;
     int jokerUid;
     int wantAoe;
-    int hasAilments;
 
     if (gBattleLock == 4)
     {
@@ -997,13 +997,11 @@ int TryPartyHealing(int stThreshold, int aoeThreshold, int conserveMode)
         wantAoe = 1;
     }
 
-    hasAilments = AI_CHK_FRBAD(gCureMask);
-
     // 1. AoE Healing selection
     if ((wantAoe == 1) && (gCapAoeHeal == 1))
     {
         // Salvation (318): full HP + cure ailments
-        if ((AI_CHK_MYABLESKIL(318) == 1) && ((hasAilments == 1) || (targetPct <= 45)))
+        if ((AI_CHK_MYABLESKIL(318) == 1) && ((gPartyHasAilment == 1) || (targetPct <= 45)))
         {
             CommitSkillTarget(318, targetUid);
             return 1;
@@ -1182,27 +1180,7 @@ int TryStatusCure(int urgentOnly)
 
     afflictedCount = AI_GET_FRBAD_ON(scanMask);
 
-    // 1. Multi-ally AoE cures first
-    if (afflictedCount >= 2)
-    {
-        if ((AI_CHK_MYABLESKIL(318) == 1) && (gLowestAllyHpPct <= 75))
-        {
-            CommitSkillTarget(318, targetUid);
-            return 1;
-        }
-        if (AI_CHK_MYABLESKIL(186) == 1) // Wings of Wisdom (rk=0)
-        {
-            CommitSkillTarget(186, targetUid);
-            return 1;
-        }
-        if (AI_CHK_MYABLESKIL(316) == 1) // Amrita Shower
-        {
-            CommitSkillTarget(316, targetUid);
-            return 1;
-        }
-    }
-
-    // 2. Group-specific cures (cheaper SP than Amrita Shower)
+    // 1. Compute group masks first so cheaper group AoE cures run before 12-SP Amrita Shower / 48-SP Salvation
     if (urgentOnly == 1)
     {
         patraMask = 0x0108;  // Dizzy / Sleep
@@ -1223,6 +1201,14 @@ int TryStatusCure(int urgentOnly)
         elemMask = 0x0007;
     }
 
+    // Multi-ally Salvation ONLY when party also genuinely needs a heavy heal (<= 60% HP)
+    if ((afflictedCount >= 2) && (AI_CHK_MYABLESKIL(318) == 1) && (gLowestAllyHpPct <= 60))
+    {
+        CommitSkillTarget(318, targetUid);
+        return 1;
+    }
+
+    // 2. Group-specific cures (cheaper 4-8 SP cures before universal 12-SP Amrita Shower)
     if ((patraMask != 0) && (AI_CHK_FRBAD(patraMask) == 1))
     {
         targetUid = FindAfflictedAlly(patraMask);
@@ -1231,12 +1217,12 @@ int TryStatusCure(int urgentOnly)
             CommitSkillTarget(330, targetUid);
             return 1;
         }
-        if (AI_CHK_MYABLESKIL(325) == 1)
+        if ((afflictedCount == 1) && (AI_CHK_MYABLESKIL(325) == 1))
         {
             CommitSkillTarget(325, targetUid);
             return 1;
         }
-        if (AI_CHK_MYABLESKIL(330) == 1)
+        if ((afflictedCount == 1) && (AI_CHK_MYABLESKIL(330) == 1))
         {
             CommitSkillTarget(330, targetUid);
             return 1;
@@ -1251,12 +1237,12 @@ int TryStatusCure(int urgentOnly)
             CommitSkillTarget(327, targetUid);
             return 1;
         }
-        if (AI_CHK_MYABLESKIL(328) == 1)
+        if ((afflictedCount == 1) && (AI_CHK_MYABLESKIL(328) == 1))
         {
             CommitSkillTarget(328, targetUid);
             return 1;
         }
-        if (AI_CHK_MYABLESKIL(327) == 1)
+        if ((afflictedCount == 1) && (AI_CHK_MYABLESKIL(327) == 1))
         {
             CommitSkillTarget(327, targetUid);
             return 1;
@@ -1271,20 +1257,33 @@ int TryStatusCure(int urgentOnly)
             CommitSkillTarget(331, targetUid);
             return 1;
         }
-        if (AI_CHK_MYABLESKIL(329) == 1)
+        if ((afflictedCount == 1) && (AI_CHK_MYABLESKIL(329) == 1))
         {
             CommitSkillTarget(329, targetUid);
             return 1;
         }
-        if (AI_CHK_MYABLESKIL(331) == 1)
+        if ((afflictedCount == 1) && (AI_CHK_MYABLESKIL(331) == 1))
         {
             CommitSkillTarget(331, targetUid);
             return 1;
         }
     }
 
-    // 3. Universal cures (ST then AoE)
+    // 3. Universal cures (AoE first when 2+ afflicted across mixed groups, else ST then AoE)
     targetUid = FindAfflictedAlly(scanMask);
+    if (afflictedCount >= 2)
+    {
+        if (AI_CHK_MYABLESKIL(186) == 1) // Wings of Wisdom (rk=0)
+        {
+            CommitSkillTarget(186, targetUid);
+            return 1;
+        }
+        if (AI_CHK_MYABLESKIL(316) == 1) // Amrita Shower
+        {
+            CommitSkillTarget(316, targetUid);
+            return 1;
+        }
+    }
     if (AI_CHK_MYABLESKIL(315) == 1)
     {
         CommitSkillTarget(315, targetUid);
@@ -1300,7 +1299,7 @@ int TryStatusCure(int urgentOnly)
         CommitSkillTarget(316, targetUid);
         return 1;
     }
-    if ((AI_CHK_MYABLESKIL(318) == 1) && (gLowestAllyHpPct <= 80))
+    if ((AI_CHK_MYABLESKIL(318) == 1) && (gLowestAllyHpPct <= 65))
     {
         CommitSkillTarget(318, targetUid);
         return 1;
@@ -1376,7 +1375,7 @@ int TryKnockdownWeakness(int allowSpSkills, int physHpFloor)
                 if ((uid != -1) && (AI_CHK_UNIANALYZE_OPEN(uid, attr) == 1) && (IsTargetSafeForAttr(uid, attr) == 1))
                 {
                     stOnly = 1;
-                    if (IsAoESafeForAttr(attr) == 1)
+                    if ((gSpPct > 35) && (IsAoESafeForAttr(attr) == 1))
                     {
                         stOnly = 0;
                     }
@@ -1577,8 +1576,8 @@ int TryChargeOrConcentrate(int allowOnNonBoss, int allowSelf)
         return 0;
     }
 
-    // Never waste a setup turn if enemies are nearly dead or party is in danger
-    if ((gThreatLevel >= 2) || (AI_CHK_ENHP(30) == 1))
+    // Never waste a setup turn if fight is nearly over or party is in danger (multi-part boss safe!)
+    if ((gThreatLevel >= 2) || ((gEnemyCount == 1) && (AI_CHK_ENHP(30) == 1)) || (AI_CHK_ENALLHP(30) == 1))
     {
         return 0;
     }
@@ -1756,8 +1755,8 @@ int TrySupportAndUtility(int defensiveFirst)
         bossTarget = AI_GET_UNIHPMIN_EN();
     }
 
-    // 1. All-Stat Party Buffs & All-Stat Debuffs (highest value per turn)
-    if (AI_CHK_MYABLESKIL(293) == 1) // Hyakka Ryouran (rk=0)
+    // 1. All-Stat Party Buffs & All-Stat Debuffs (90-SP Royal mega-skills gated to Boss battles!)
+    if ((gIsBossBattle == 1) && (AI_CHK_MYABLESKIL(293) == 1)) // Hyakka Ryouran (90 SP, rk=0)
     {
         if ((AI_GET_UNIHOJO_OFF_FR(0x01) != -1) || (AI_GET_UNIHOJO_OFF_FR(0x10) != -1))
         {
@@ -1773,7 +1772,7 @@ int TrySupportAndUtility(int defensiveFirst)
             return 1;
         }
     }
-    if (AI_CHK_MYABLESKIL(292) == 1) // Checkmate (rk=0)
+    if ((gIsBossBattle == 1) && (AI_CHK_MYABLESKIL(292) == 1)) // Checkmate (90 SP, rk=0)
     {
         targetUid = AI_GET_UNIHOJO_OFF_EN(0x02);
         if (targetUid == -1)
@@ -1915,10 +1914,10 @@ int TrySupportAndUtility(int defensiveFirst)
         return 1;
     }
 
-    // Life Wall (296) / Tetrakarn (370) / Makarakarn (371) - strictly boss-checked!
+    // Life Wall (296, 95 SP) / Tetrakarn (370) / Makarakarn (371) - strictly boss-checked!
     if (gBossNoKarn == 0) // Never on Reaper (190) or Lavenza (464)
     {
-        if ((gBossNoTetra == 0) && (AI_CHK_MYABLESKIL(296) == 1)) // Not on Shido P1 (233)
+        if ((gIsBossBattle == 1) && (gBossNoTetra == 0) && (AI_CHK_MYABLESKIL(296) == 1)) // Boss-only, not on Shido P1 (233)
         {
             if ((AI_GET_UNIHOJO_OFF_FR(0x4000) != -1) && (gSpPct >= 35))
             {
@@ -1964,7 +1963,7 @@ int TryElementalBreak()
         return 0;
     }
 
-    // Only apply Break when actor owns matching offensive magic and enemy resists/nulls/drains/repels it
+    // Verified P5R SKILL.TBL element IDs: 2=Fire, 3=Ice, 4=Elec, 5=Wind, 6=Psy, 7=Nuke
     if ((AI_CHK_MYABLESKIL(385) == 1) && (AI_CHK_MYATTRSKIL(2) == 1) && (AI_CHK_ENHOJO(0x00010000) == 0) && (AI_CHK_UNINOMAL(targetUid, 2) == 0))
     {
         CommitSkillTarget(385, targetUid);
@@ -1975,22 +1974,22 @@ int TryElementalBreak()
         CommitSkillTarget(386, targetUid);
         return 1;
     }
-    if ((AI_CHK_MYABLESKIL(387) == 1) && (AI_CHK_MYATTRSKIL(4) == 1) && (AI_CHK_ENHOJO(0x00040000) == 0) && (AI_CHK_UNINOMAL(targetUid, 4) == 0))
+    if ((AI_CHK_MYABLESKIL(387) == 1) && (AI_CHK_MYATTRSKIL(5) == 1) && (AI_CHK_ENHOJO(0x00040000) == 0) && (AI_CHK_UNINOMAL(targetUid, 5) == 0))
     {
         CommitSkillTarget(387, targetUid);
         return 1;
     }
-    if ((AI_CHK_MYABLESKIL(388) == 1) && (AI_CHK_MYATTRSKIL(5) == 1) && (AI_CHK_ENHOJO(0x00080000) == 0) && (AI_CHK_UNINOMAL(targetUid, 5) == 0))
+    if ((AI_CHK_MYABLESKIL(388) == 1) && (AI_CHK_MYATTRSKIL(4) == 1) && (AI_CHK_ENHOJO(0x00080000) == 0) && (AI_CHK_UNINOMAL(targetUid, 4) == 0))
     {
         CommitSkillTarget(388, targetUid);
         return 1;
     }
-    if ((AI_CHK_MYABLESKIL(395) == 1) && (AI_CHK_MYATTRSKIL(6) == 1) && (AI_CHK_ENHOJO(0x00100000) == 0) && (AI_CHK_UNINOMAL(targetUid, 6) == 0))
+    if ((AI_CHK_MYABLESKIL(395) == 1) && (AI_CHK_MYATTRSKIL(7) == 1) && (AI_CHK_ENHOJO(0x00100000) == 0) && (AI_CHK_UNINOMAL(targetUid, 7) == 0))
     {
         CommitSkillTarget(395, targetUid);
         return 1;
     }
-    if ((AI_CHK_MYABLESKIL(396) == 1) && (AI_CHK_MYATTRSKIL(7) == 1) && (AI_CHK_ENHOJO(0x00200000) == 0) && (AI_CHK_UNINOMAL(targetUid, 7) == 0))
+    if ((AI_CHK_MYABLESKIL(396) == 1) && (AI_CHK_MYATTRSKIL(6) == 1) && (AI_CHK_ENHOJO(0x00200000) == 0) && (AI_CHK_UNINOMAL(targetUid, 6) == 0))
     {
         CommitSkillTarget(396, targetUid);
         return 1;
@@ -2125,7 +2124,7 @@ int TryRoyalUniqueAndAlmightyOffense(int physHpFloor, int magicMode)
                 return 1;
             }
         }
-        if (AI_CHK_MYABLESKIL(279) == 1) // Laevateinn
+        if ((AI_CHK_MYABLESKIL(279) == 1) && (gHpPct >= 45)) // Laevateinn (25% HP cost -> safe >= 20% HP post-cast)
         {
             uid = FindSafeTargetForAttr(0, 1);
             if (uid != -1)
@@ -2134,7 +2133,7 @@ int TryRoyalUniqueAndAlmightyOffense(int physHpFloor, int magicMode)
                 return 1;
             }
         }
-        if (AI_CHK_MYABLESKIL(298) == 1) // Masquerade
+        if ((AI_CHK_MYABLESKIL(298) == 1) && (gHpPct >= 45)) // Masquerade (25% HP cost -> safe >= 20% HP post-cast)
         {
             uid = FindSafeTargetForAttr(0, 1);
             if (uid != -1)
@@ -2515,6 +2514,7 @@ int TryBestOffense(int physHpFloor)
 int TryProbeUnknownAffinity(int allowSpSkills, int physHpFloor)
 {
     int attr;
+    int maxAttr;
     int uid;
     int skillId;
 
@@ -2541,11 +2541,16 @@ int TryProbeUnknownAffinity(int allowSpSkills, int physHpFloor)
         return 0;
     }
 
-    // 2. Safe elemental magic probe (attr 2..9) - strictly filtered against Makarakarn
+    // 2. Safe elemental magic probe (2..7 on bosses to skip Hama/Mudo insta-kill waste, 2..9 on regular shadows)
     if ((gBattleLock != 2) && (gCapMagic == 1))
     {
+        maxAttr = 9;
+        if (gIsBossBattle == 1)
+        {
+            maxAttr = 7;
+        }
         attr = 2;
-        while (attr <= 9)
+        while (attr <= maxAttr)
         {
             if (AI_CHK_MYATTRSKIL(attr) == 1)
             {
@@ -2936,21 +2941,21 @@ void RunTactic_Offense()
         return;
     }
 
-    // 5. Lavenza P3 Crit Phase -> Knockdown -> Treasure Crit -> Technical -> Burst
+    // 5. Lavenza P3 Crit Phase -> Knockdown -> Treasure Crit -> Technical -> Burst (45% Phys HP floor for safe 25%-HP casts)
     if (gBossCritPhase == 1)
     {
-        if (TryCriticalHitPlay(35, 1) == 1)
+        if (TryCriticalHitPlay(45, 1) == 1)
         {
             return;
         }
     }
-    if (TryKnockdownWeakness(1, 35) == 1)
+    if (TryKnockdownWeakness(1, 45) == 1)
     {
         return;
     }
     if (gIsTreasurePresent == 1)
     {
-        if (TryCriticalHitPlay(35, 1) == 1)
+        if (TryCriticalHitPlay(45, 1) == 1)
         {
             return;
         }
@@ -2961,7 +2966,7 @@ void RunTactic_Offense()
     }
     if ((gHasChargeActive == 1) || (gHasConcActive == 1))
     {
-        if (TryBestOffense(35) == 1)
+        if (TryBestOffense(45) == 1)
         {
             return;
         }
@@ -2970,11 +2975,11 @@ void RunTactic_Offense()
     {
         return;
     }
-    if (TryProbeUnknownAffinity(1, 35) == 1)
+    if (TryProbeUnknownAffinity(1, 45) == 1)
     {
         return;
     }
-    if (TryBestOffense(35) == 1)
+    if (TryBestOffense(45) == 1)
     {
         return;
     }

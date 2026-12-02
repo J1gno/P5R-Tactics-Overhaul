@@ -48,8 +48,6 @@ int gCapStHeal;
 int gCapCure;
 int gCapMagic;
 int gCapPhys;
-int gCapPhysBoost;
-int gCapMagBoost;
 int gCapAoeGun;
 int gThreatLevel;        // 0=Safe, 1=Caution, 2=Danger, 3=Critical
 int gKoPresent;
@@ -216,8 +214,6 @@ void InitTurnContext()
     gCapCure = 0;
     gCapMagic = 0;
     gCapPhys = 0;
-    gCapPhysBoost = 0;
-    gCapMagBoost = 0;
     gCapAoeGun = 0;
     gThreatLevel = 0;
     gKoPresent = 0;
@@ -426,19 +422,6 @@ void ScanActorCapabilities()
     if ((AI_CHK_MYATTRSKIL(0) == 1) || (AI_CHK_MYATTRSKIL(1) == 1) || (AI_CHK_MYABLESKIL(279) == 1) || (AI_CHK_MYABLESKIL(291) == 1) || (AI_CHK_MYABLESKIL(298) == 1))
     {
         gCapPhys = 1;
-    }
-
-    // Lazy-gated Phys/Magic Boost checks (only needed when setup turns are permitted)
-    if ((gThreatLevel <= 1) && (gBattleLock != 3))
-    {
-        if ((AI_CHK_MYABLESKIL(360) == 1) || (AI_CHK_MYABLESKIL(290) == 1) || (AI_CHK_MYABLESKIL(189) == 1))
-        {
-            gCapPhysBoost = 1;
-        }
-        if ((AI_CHK_MYABLESKIL(361) == 1) || (AI_CHK_MYABLESKIL(294) == 1) || (AI_CHK_MYABLESKIL(187) == 1))
-        {
-            gCapMagBoost = 1;
-        }
     }
 
     // AoE Gun User (Ann=4, Haru=7)
@@ -759,11 +742,11 @@ int TryWeightedBatonPass(int tacticMode)
                     }
                 }
 
-                // Factor B: Critical Party Healing capability (+90)
+                // Factor B: Critical Party Healing capability (+90, including early-game Dia/Diarama/Media/Champion's Cup)
                 if (gThreatLevel >= 3)
                 {
                     allyCanHeal = 0;
-                    if ((AI_CHK_FRIDABLESKIL(id, 318) == 1) || (AI_CHK_FRIDABLESKIL(id, 307) == 1) || (AI_CHK_FRIDABLESKIL(id, 306) == 1) || (AI_CHK_FRIDABLESKIL(id, 302) == 1))
+                    if ((AI_CHK_FRIDABLESKIL(id, 318) == 1) || (AI_CHK_FRIDABLESKIL(id, 307) == 1) || (AI_CHK_FRIDABLESKIL(id, 306) == 1) || (AI_CHK_FRIDABLESKIL(id, 305) == 1) || (AI_CHK_FRIDABLESKIL(id, 302) == 1) || (AI_CHK_FRIDABLESKIL(id, 301) == 1) || (AI_CHK_FRIDABLESKIL(id, 300) == 1) || (AI_CHK_FRIDABLESKIL(id, 183) == 1))
                     {
                         allyCanHeal = 1;
                     }
@@ -1584,7 +1567,7 @@ int TryDispelUtility()
     return 0;
 }
 
-int TryChargeOrConcentrate(int allowOnNonBoss)
+int TryChargeOrConcentrate(int allowOnNonBoss, int allowSelf)
 {
     int uid;
     int id;
@@ -1601,11 +1584,6 @@ int TryChargeOrConcentrate(int allowOnNonBoss)
     }
 
     if ((gIsBossBattle == 0) && (allowOnNonBoss == 0))
-    {
-        return 0;
-    }
-
-    if ((gCapPhysBoost == 0) && (gCapMagBoost == 0))
     {
         return 0;
     }
@@ -1628,23 +1606,24 @@ int TryChargeOrConcentrate(int allowOnNonBoss)
         }
     }
 
-    // 2. Self Charge (360) - strictly gated by dynamic Phys/Gun skill capability!
-    if ((gHasChargeActive == 0) && (gCapPhys == 1) && (gIsNoPhysZone == 0) && (gHpPct >= 50))
+    // 2. Self Charge (360) & Self Concentrate (361) - skipped in Heal/Support so setup is never wasted!
+    if (allowSelf == 1)
     {
-        if ((AI_CHK_MYABLESKIL(360) == 1) && (AI_CHK_ENHOJO(0x4000) == 0))
+        if ((gHasChargeActive == 0) && (gCapPhys == 1) && (gIsNoPhysZone == 0) && (gHpPct >= 50))
         {
-            CommitSkillTarget(360, gActorUid);
-            return 1;
+            if ((AI_CHK_MYABLESKIL(360) == 1) && (AI_CHK_ENHOJO(0x4000) == 0))
+            {
+                CommitSkillTarget(360, gActorUid);
+                return 1;
+            }
         }
-    }
-
-    // 3. Self Concentrate (361) - strictly gated by dynamic Magic/Almighty capability!
-    if ((gHasConcActive == 0) && (gCapMagic == 1))
-    {
-        if ((AI_CHK_MYABLESKIL(361) == 1) && (AI_CHK_ENHOJO(0x8000) == 0))
+        if ((gHasConcActive == 0) && (gCapMagic == 1))
         {
-            CommitSkillTarget(361, gActorUid);
-            return 1;
+            if ((AI_CHK_MYABLESKIL(361) == 1) && (AI_CHK_ENHOJO(0x8000) == 0))
+            {
+                CommitSkillTarget(361, gActorUid);
+                return 1;
+            }
         }
     }
 
@@ -1696,6 +1675,65 @@ int TryChargeOrConcentrate(int allowOnNonBoss)
     return 0;
 }
 
+int GetAliveJokerOrOffBuff(int hojoMask, int fallbackAny)
+{
+    int uid;
+
+    uid = AI_GET_UNI(0, 1);
+    if ((uid != -1) && (AI_CHK_UNIBAD(uid, 0x00080000) == 0) && (AI_CHK_UNIHOJO(uid, hojoMask) == 0))
+    {
+        return uid;
+    }
+
+    if (fallbackAny == 1)
+    {
+        return AI_GET_UNIHOJO_OFF_FR(hojoMask);
+    }
+
+    return -1;
+}
+
+int TryDefensiveMitigation(int bossTarget, int includeStRakukaja)
+{
+    int targetUid;
+
+    if ((AI_CHK_MYABLESKIL(341) == 1) && (AI_GET_UNIHOJO_OFF_FR(0x10) != -1)) // Marakukaja
+    {
+        CommitSkillTarget(341, gActorUid);
+        return 1;
+    }
+    if ((AI_CHK_MYABLESKIL(185) == 1) && (AI_GET_UNIHOJO_OFF_FR(0x10) != -1)) // Vault Guardian (rk=0)
+    {
+        CommitSkillTarget(185, gActorUid);
+        return 1;
+    }
+    if (AI_CHK_MYABLESKIL(350) == 1) // Matarunda
+    {
+        targetUid = AI_GET_UNIHOJO_OFF_EN(0x02);
+        if (targetUid != -1)
+        {
+            CommitSkillTarget(350, targetUid);
+            return 1;
+        }
+    }
+    if ((AI_CHK_MYABLESKIL(345) == 1) && (bossTarget != -1) && (AI_CHK_UNIHOJO(bossTarget, 0x02) == 0)) // Tarunda
+    {
+        CommitSkillTarget(345, bossTarget);
+        return 1;
+    }
+    if ((includeStRakukaja == 1) && (AI_CHK_MYABLESKIL(336) == 1)) // Rakukaja -> alive Joker first
+    {
+        targetUid = GetAliveJokerOrOffBuff(0x10, 1);
+        if (targetUid != -1)
+        {
+            CommitSkillTarget(336, targetUid);
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
 int TrySupportAndUtility(int defensiveFirst)
 {
     int targetUid;
@@ -1735,11 +1773,16 @@ int TrySupportAndUtility(int defensiveFirst)
             return 1;
         }
     }
-    if ((AI_CHK_MYABLESKIL(292) == 1) && (bossTarget != -1)) // Checkmate (rk=0)
+    if (AI_CHK_MYABLESKIL(292) == 1) // Checkmate (rk=0)
     {
-        if ((AI_GET_UNIHOJO_OFF_EN(0x02) != -1) || (AI_GET_UNIHOJO_OFF_EN(0x20) != -1))
+        targetUid = AI_GET_UNIHOJO_OFF_EN(0x02);
+        if (targetUid == -1)
         {
-            CommitSkillTarget(292, bossTarget);
+            targetUid = AI_GET_UNIHOJO_OFF_EN(0x20);
+        }
+        if (targetUid != -1)
+        {
+            CommitSkillTarget(292, targetUid);
             return 1;
         }
     }
@@ -1755,38 +1798,9 @@ int TrySupportAndUtility(int defensiveFirst)
     // 2. Defensive Mitigation (first when under Threat >= 2 or defensiveFirst == 1)
     if ((defensiveFirst == 1) || (gThreatLevel >= 2))
     {
-        if ((AI_CHK_MYABLESKIL(341) == 1) && (AI_GET_UNIHOJO_OFF_FR(0x10) != -1)) // Marakukaja
+        if (TryDefensiveMitigation(bossTarget, 1) == 1)
         {
-            CommitSkillTarget(341, gActorUid);
             return 1;
-        }
-        if ((AI_CHK_MYABLESKIL(185) == 1) && (AI_GET_UNIHOJO_OFF_FR(0x10) != -1)) // Vault Guardian (rk=0)
-        {
-            CommitSkillTarget(185, gActorUid);
-            return 1;
-        }
-        if ((AI_CHK_MYABLESKIL(350) == 1) && (AI_GET_UNIHOJO_OFF_EN(0x02) != -1)) // Matarunda
-        {
-            CommitSkillTarget(350, bossTarget);
-            return 1;
-        }
-        if ((AI_CHK_MYABLESKIL(345) == 1) && (bossTarget != -1) && (AI_CHK_UNIHOJO(bossTarget, 0x02) == 0)) // Tarunda
-        {
-            CommitSkillTarget(345, bossTarget);
-            return 1;
-        }
-        if (AI_CHK_MYABLESKIL(336) == 1) // Rakukaja -> Joker first, else any unbuffed
-        {
-            targetUid = AI_GET_UNI(0, 1);
-            if ((targetUid == -1) || (AI_CHK_UNIHOJO(targetUid, 0x10) == 1))
-            {
-                targetUid = AI_GET_UNIHOJO_OFF_FR(0x10);
-            }
-            if (targetUid != -1)
-            {
-                CommitSkillTarget(336, targetUid);
-                return 1;
-            }
         }
     }
 
@@ -1796,23 +1810,23 @@ int TrySupportAndUtility(int defensiveFirst)
         CommitSkillTarget(340, gActorUid);
         return 1;
     }
-    if ((AI_CHK_MYABLESKIL(351) == 1) && (AI_GET_UNIHOJO_OFF_EN(0x20) != -1))
+    if (AI_CHK_MYABLESKIL(351) == 1) // Marakunda
     {
-        CommitSkillTarget(351, bossTarget);
-        return 1;
+        targetUid = AI_GET_UNIHOJO_OFF_EN(0x20);
+        if (targetUid != -1)
+        {
+            CommitSkillTarget(351, targetUid);
+            return 1;
+        }
     }
     if ((AI_CHK_MYABLESKIL(346) == 1) && (bossTarget != -1) && (AI_CHK_UNIHOJO(bossTarget, 0x20) == 0))
     {
         CommitSkillTarget(346, bossTarget);
         return 1;
     }
-    if (AI_CHK_MYABLESKIL(335) == 1)
+    if (AI_CHK_MYABLESKIL(335) == 1) // Tarukaja -> alive Joker first
     {
-        targetUid = AI_GET_UNI(0, 1);
-        if ((targetUid == -1) || (AI_CHK_UNIHOJO(targetUid, 0x01) == 1))
-        {
-            targetUid = AI_GET_UNIHOJO_OFF_FR(0x01);
-        }
+        targetUid = GetAliveJokerOrOffBuff(0x01, 1);
         if (targetUid != -1)
         {
             CommitSkillTarget(335, targetUid);
@@ -1823,24 +1837,8 @@ int TrySupportAndUtility(int defensiveFirst)
     // 4. Defensive pass if not already checked above
     if ((defensiveFirst == 0) && (gThreatLevel < 2))
     {
-        if ((AI_CHK_MYABLESKIL(341) == 1) && (AI_GET_UNIHOJO_OFF_FR(0x10) != -1))
+        if (TryDefensiveMitigation(bossTarget, 0) == 1)
         {
-            CommitSkillTarget(341, gActorUid);
-            return 1;
-        }
-        if ((AI_CHK_MYABLESKIL(185) == 1) && (AI_GET_UNIHOJO_OFF_FR(0x10) != -1))
-        {
-            CommitSkillTarget(185, gActorUid);
-            return 1;
-        }
-        if ((AI_CHK_MYABLESKIL(350) == 1) && (AI_GET_UNIHOJO_OFF_EN(0x02) != -1))
-        {
-            CommitSkillTarget(350, bossTarget);
-            return 1;
-        }
-        if ((AI_CHK_MYABLESKIL(345) == 1) && (bossTarget != -1) && (AI_CHK_UNIHOJO(bossTarget, 0x02) == 0))
-        {
-            CommitSkillTarget(345, bossTarget);
             return 1;
         }
     }
@@ -1856,20 +1854,24 @@ int TrySupportAndUtility(int defensiveFirst)
         CommitSkillTarget(188, gActorUid);
         return 1;
     }
-    if ((AI_CHK_MYABLESKIL(352) == 1) && (AI_GET_UNIHOJO_OFF_EN(0x08) != -1)) // Masukunda
+    if (AI_CHK_MYABLESKIL(352) == 1) // Masukunda
     {
-        CommitSkillTarget(352, bossTarget);
-        return 1;
+        targetUid = AI_GET_UNIHOJO_OFF_EN(0x08);
+        if (targetUid != -1)
+        {
+            CommitSkillTarget(352, targetUid);
+            return 1;
+        }
     }
     if ((AI_CHK_MYABLESKIL(347) == 1) && (bossTarget != -1) && (AI_CHK_UNIHOJO(bossTarget, 0x08) == 0)) // Sukunda
     {
         CommitSkillTarget(347, bossTarget);
         return 1;
     }
-    if (AI_CHK_MYABLESKIL(338) == 1) // Heat Riser -> Joker first
+    if (AI_CHK_MYABLESKIL(338) == 1) // Heat Riser -> alive Joker first
     {
-        targetUid = AI_GET_UNI(0, 1);
-        if ((targetUid != -1) && (AI_CHK_UNIBAD(targetUid, 0x00080000) == 0) && (AI_CHK_UNIHOJO(targetUid, 0x01) == 0))
+        targetUid = GetAliveJokerOrOffBuff(0x01, 0);
+        if (targetUid != -1)
         {
             CommitSkillTarget(338, targetUid);
             return 1;
@@ -1880,11 +1882,14 @@ int TrySupportAndUtility(int defensiveFirst)
         CommitSkillTarget(303, gActorUid);
         return 1;
     }
-    if ((AI_CHK_MYABLESKIL(365) == 1) && (AI_GET_UNIHOJO_OFF_FR(0x1000) != -1)) // Rebellion
+    if (AI_CHK_MYABLESKIL(365) == 1) // Rebellion
     {
         targetUid = AI_GET_UNIHOJO_OFF_FR(0x1000);
-        CommitSkillTarget(365, targetUid);
-        return 1;
+        if (targetUid != -1)
+        {
+            CommitSkillTarget(365, targetUid);
+            return 1;
+        }
     }
 
     // 6. Boss-Safe Barriers
@@ -1892,7 +1897,7 @@ int TrySupportAndUtility(int defensiveFirst)
     if (AI_CHK_MYABLESKIL(184) == 1)
     {
         targetUid = AI_GET_UNI(0, 1);
-        if ((targetUid == -1) || (AI_CHK_UNIHOJO2(targetUid, 2) == 1))
+        if ((targetUid == -1) || (AI_CHK_UNIBAD(targetUid, 0x00080000) == 1) || (AI_CHK_UNIHOJO2(targetUid, 2) == 1))
         {
             targetUid = AI_GET_UNIHOJO2_OFF_FR(2);
         }
@@ -1923,8 +1928,8 @@ int TrySupportAndUtility(int defensiveFirst)
         }
         if ((defensiveFirst == 1) && (gBossNoTetra == 0) && (AI_CHK_MYABLESKIL(370) == 1))
         {
-            targetUid = AI_GET_UNI(0, 1);
-            if ((targetUid != -1) && (AI_CHK_UNIHOJO(targetUid, 0x4000) == 0))
+            targetUid = GetAliveJokerOrOffBuff(0x4000, 0);
+            if (targetUid != -1)
             {
                 CommitSkillTarget(370, targetUid);
                 return 1;
@@ -1932,8 +1937,8 @@ int TrySupportAndUtility(int defensiveFirst)
         }
         if ((defensiveFirst == 1) && (AI_CHK_MYABLESKIL(371) == 1))
         {
-            targetUid = AI_GET_UNI(0, 1);
-            if ((targetUid != -1) && (AI_CHK_UNIHOJO(targetUid, 0x8000) == 0))
+            targetUid = GetAliveJokerOrOffBuff(0x8000, 0);
+            if (targetUid != -1)
             {
                 CommitSkillTarget(371, targetUid);
                 return 1;
@@ -2053,8 +2058,8 @@ int TryRoyalUniqueAndAlmightyOffense(int physHpFloor, int magicMode)
     int uid;
     int downedUid;
 
-    // 1. Magic / Almighty finishers ONLY when magicMode == 1 (never leaks SP skills in Conserve SP or duplicates!)
-    if ((magicMode == 1) && (gBattleLock != 2) && (gCapMagic == 1))
+    // 1. Magic / Almighty finishers ONLY when magicMode == 1 (gated by elem-10 ownership for speed!)
+    if ((magicMode == 1) && (gBattleLock != 2) && (gCapMagic == 1) && (AI_CHK_MYATTRSKIL(10) == 1))
     {
         if (AI_CHK_MYABLESKIL(297) == 1) // Rebellion Blade (rk=0, colossal + Down bonus!)
         {
@@ -2311,7 +2316,7 @@ int TrySafeMagicHighSkill()
     return 0;
 }
 
-int TryCriticalHitPlay(int physHpFloor)
+int TryCriticalHitPlay(int physHpFloor, int allowSpBuffs)
 {
     int uid;
 
@@ -2321,8 +2326,8 @@ int TryCriticalHitPlay(int physHpFloor)
         return 0;
     }
 
-    // 1. Crit-rate boosters first if not already active (Brave Step 303, Revolution 366, Rebellion 365)
-    if (gBattleLock != 3)
+    // 1. Crit-rate boosters first if not already active (skipped when allowSpBuffs == 0 in Conserve SP!)
+    if ((allowSpBuffs == 1) && (gBattleLock != 3))
     {
         if ((AI_CHK_MYABLESKIL(303) == 1) && (AI_GET_UNIHOJO_OFF_FR(0x1000) != -1))
         {
@@ -2415,7 +2420,9 @@ int TryLowHpTrashFinisher()
 
 int TryBestOffense(int physHpFloor)
 {
-    // If Charge is active, cash in Phys/Gun first!
+    int preferMagicActor;
+
+    // 1. If Charge is active, cash in Phys/Gun first!
     if (gHasChargeActive == 1)
     {
         if (TryRoyalUniqueAndAlmightyOffense(physHpFloor, 0) == 1)
@@ -2428,7 +2435,7 @@ int TryBestOffense(int physHpFloor)
         }
     }
 
-    // If Concentrate is active, cash in Magic/Almighty first!
+    // 2. If Concentrate is active, cash in Magic/Almighty first!
     if (gHasConcActive == 1)
     {
         if (TryRoyalUniqueAndAlmightyOffense(physHpFloor, 1) == 1)
@@ -2441,13 +2448,49 @@ int TryBestOffense(int physHpFloor)
         }
     }
 
-    // Standard order: Royal Uniques/Almighty -> Magic / Phys according to actor's dynamic capabilities
-    if (TryRoyalUniqueAndAlmightyOffense(physHpFloor, 1) == 1)
+    // 3. Respect Magic-oriented casters (Morgana=3, Ann=4, Makoto=6, Haru=7) vs Phys-oriented fighters!
+    preferMagicActor = 0;
+    if ((gActorCharId == 3) || (gActorCharId == 4) || (gActorCharId == 6) || (gActorCharId == 7))
     {
-        return 1;
+        preferMagicActor = 1;
     }
 
-    if (gCapPhys == 1)
+    if (preferMagicActor == 1)
+    {
+        if (gHasConcActive == 0)
+        {
+            if (TryRoyalUniqueAndAlmightyOffense(physHpFloor, 1) == 1)
+            {
+                return 1;
+            }
+            if (TrySafeMagicHighSkill() == 1)
+            {
+                return 1;
+            }
+        }
+        if ((gHasChargeActive == 0) && (gCapPhys == 1))
+        {
+            if (TryRoyalUniqueAndAlmightyOffense(physHpFloor, 0) == 1)
+            {
+                return 1;
+            }
+            if (TrySafePhysHighSkill(physHpFloor) == 1)
+            {
+                return 1;
+            }
+        }
+        return 0;
+    }
+
+    // Phys-oriented / Hybrid (Ryuji=2, Yusuke=5, Sumire=10, Akechi=9, Joker=1)
+    if (gHasConcActive == 0)
+    {
+        if (TryRoyalUniqueAndAlmightyOffense(physHpFloor, 1) == 1)
+        {
+            return 1;
+        }
+    }
+    if ((gHasChargeActive == 0) && (gCapPhys == 1))
     {
         if (TryRoyalUniqueAndAlmightyOffense(physHpFloor, 0) == 1)
         {
@@ -2458,10 +2501,12 @@ int TryBestOffense(int physHpFloor)
             return 1;
         }
     }
-
-    if (TrySafeMagicHighSkill() == 1)
+    if (gHasConcActive == 0)
     {
-        return 1;
+        if (TrySafeMagicHighSkill() == 1)
+        {
+            return 1;
+        }
     }
 
     return 0;
@@ -2766,7 +2811,7 @@ void RunTactic_Balanced()
     }
     if (gBossCritPhase == 1)
     {
-        if (TryCriticalHitPlay(35) == 1)
+        if (TryCriticalHitPlay(35, 1) == 1)
         {
             return;
         }
@@ -2785,7 +2830,7 @@ void RunTactic_Balanced()
     }
     if (gIsTreasurePresent == 1)
     {
-        if (TryCriticalHitPlay(45) == 1)
+        if (TryCriticalHitPlay(45, 1) == 1)
         {
             return;
         }
@@ -2811,7 +2856,7 @@ void RunTactic_Balanced()
         {
             return;
         }
-        if (TryChargeOrConcentrate(0) == 1)
+        if (TryChargeOrConcentrate(0, 1) == 1)
         {
             return;
         }
@@ -2894,7 +2939,7 @@ void RunTactic_Offense()
     // 5. Lavenza P3 Crit Phase -> Knockdown -> Treasure Crit -> Technical -> Burst
     if (gBossCritPhase == 1)
     {
-        if (TryCriticalHitPlay(35) == 1)
+        if (TryCriticalHitPlay(35, 1) == 1)
         {
             return;
         }
@@ -2905,7 +2950,7 @@ void RunTactic_Offense()
     }
     if (gIsTreasurePresent == 1)
     {
-        if (TryCriticalHitPlay(35) == 1)
+        if (TryCriticalHitPlay(35, 1) == 1)
         {
             return;
         }
@@ -2921,7 +2966,7 @@ void RunTactic_Offense()
             return;
         }
     }
-    if (TryChargeOrConcentrate(0) == 1)
+    if (TryChargeOrConcentrate(0, 1) == 1)
     {
         return;
     }
@@ -2977,7 +3022,14 @@ void RunTactic_ConserveSP()
         return;
     }
 
-    // 4. 0-SP Gun Weakness Knockdown & 0-SP Gun Technical
+    // 4. Lavenza P3 / Treasure Demon 0-SP HP-cost Crit play + 0-SP Gun Knockdown & Gun Technical
+    if ((gBossCritPhase == 1) || (gIsTreasurePresent == 1))
+    {
+        if (TryCriticalHitPlay(55, 0) == 1)
+        {
+            return;
+        }
+    }
     if (TryGunWeaknessKnockdown() == 1)
     {
         return;
@@ -3037,19 +3089,33 @@ void RunTactic_Support()
         }
     }
 
-    // 3. Defensive-First Buffs, Debuffs, Dispels & Boss-Safe Barriers
-    if (TrySupportAndUtility(1) == 1)
+    // 3. Dispels always; full buffs/barriers gated to bosses, Threat >= 1, or large waves (no trash SP spam!)
+    if ((gIsBossBattle == 1) || (gThreatLevel >= 1) || (gEnemyCount >= 3))
+    {
+        if (TrySupportAndUtility(1) == 1)
+        {
+            return;
+        }
+    }
+    else
+    {
+        if (TryDispelUtility() == 1)
+        {
+            return;
+        }
+    }
+
+    // 4. Team / Ally Charge & Concentrate setup on bosses only (no self-Charge waste!)
+    if (TryChargeOrConcentrate(0, 0) == 1)
     {
         return;
     }
 
-    // 4. Team / Ally Charge & Concentrate setup (Fighting Spirit, High Energy, Will Seed Rings)
-    if (TryChargeOrConcentrate(1) == 1)
+    // 5. Productive downtime when party is fully healthy & buffed: Trash Finisher / Knockdown / Ailment / Technical / Free Attack
+    if (TryLowHpTrashFinisher() == 1)
     {
         return;
     }
-
-    // 5. Productive downtime when party is fully healthy & buffed: Knockdown / Ailment / Technical / Free Attack
     if (TryKnockdownWeakness(1, 55) == 1)
     {
         return;

@@ -38,6 +38,5 @@ Alongside the full tactical overhaul, **Tactics Overhaul** eliminates Persona 5 
 3. Keep vanilla `BATTLE/SCRIPT/PLAYERAI.BF` unmodified — Reloaded-II loads the override cleanly at runtime.
 
 ## Credits
-- **Mod Design, Clean-Room FlowScript AI & Original Artwork:** J1gno
 - **Tools & Framework:** Atlus Script Tools, Reloaded-II, Persona Essentials (`p5rpc.modloader`)
 - **Persona 5 Royal:** Atlus / SEGA

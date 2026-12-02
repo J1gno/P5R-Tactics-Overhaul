@@ -2714,26 +2714,29 @@ void ExecuteSafeFallback()
                 gDecisionState = 2;
                 return;
             }
-            if (AI_CHK_MYABLESKIL(72) == 1)
+            if ((gSingleTargetOnly == 0) && (gIsDisasterPresent == 0))
             {
-                AI_ACT_SKILL(72);
-                AI_TAR_UID(uid);
-                gDecisionState = 2;
-                return;
-            }
-            if (AI_CHK_MYABLESKIL(71) == 1)
-            {
-                AI_ACT_SKILL(71);
-                AI_TAR_UID(uid);
-                gDecisionState = 2;
-                return;
-            }
-            if (AI_CHK_MYABLESKIL(70) == 1)
-            {
-                AI_ACT_SKILL(70);
-                AI_TAR_UID(uid);
-                gDecisionState = 2;
-                return;
+                if (AI_CHK_MYABLESKIL(72) == 1)
+                {
+                    AI_ACT_SKILL(72);
+                    AI_TAR_UID(uid);
+                    gDecisionState = 2;
+                    return;
+                }
+                if (AI_CHK_MYABLESKIL(71) == 1)
+                {
+                    AI_ACT_SKILL(71);
+                    AI_TAR_UID(uid);
+                    gDecisionState = 2;
+                    return;
+                }
+                if (AI_CHK_MYABLESKIL(70) == 1)
+                {
+                    AI_ACT_SKILL(70);
+                    AI_TAR_UID(uid);
+                    gDecisionState = 2;
+                    return;
+                }
             }
         }
     }

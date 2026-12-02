@@ -2,9 +2,9 @@
   "ModId": "p5rpc.tacticsoverhaul",
   "ModName": "Tactics Overhaul",
   "ModAuthor": "J1gno",
-  "ModVersion": "1.0.0",
+  "ModVersion": "1.0.1",
   "ModDescription": "Clean-room tactical party combat AI overhaul for Persona 5 Royal featuring dynamic capability scanning, threat-tiered survival, weighted Baton Pass scoring, multi-affinity safety, and full Royal boss/skill support.",
-  "ModDll": "",
+  "ModDll": "p5rpc.tacticsoverhaul.dll",
   "ModIcon": "Preview.png",
   "ModR2RManagedDll32": "",
   "ModR2RManagedDll64": "",
@@ -16,10 +16,19 @@
     "Combat AI",
     "Tactics"
   ],
-  "CanUnload": null,
-  "HasExports": null,
+  "CanUnload": false,
+  "HasExports": false,
   "IsLibrary": false,
   "ReleaseMetadataFileName": "p5rpc.tacticsoverhaul.ReleaseMetadata.json",
+  "IgnoreRegexes": [
+    ".*\\.json",
+    ".*\\.log"
+  ],
+  "IncludeRegexes": [
+    "\\.deps\\.json",
+    "\\.runtimeconfig\\.json",
+    "ModConfig\\.json"
+  ],
   "PluginData": {
     "GitHubDependencies": {
       "IdToConfigMap": {
@@ -155,7 +164,7 @@
       "UserName": "J1gno",
       "RepositoryName": "P5R-Tactics-Overhaul",
       "UseReleaseTag": true,
-      "AssetFileName": "p5rpc_tacticsoverhaul1_0_0.7z"
+      "AssetFileName": "p5rpc_tacticsoverhaul1_0_1.7z"
     },
     "GameBanana": {
       "ItemType": "Mod",
@@ -164,7 +173,8 @@
   },
   "IsUniversalMod": false,
   "ModDependencies": [
-    "p5rpc.modloader"
+    "p5rpc.modloader",
+    "Reloaded.Memory.SigScan.ReloadedII"
   ],
   "OptionalDependencies": [],
   "SupportedAppId": [

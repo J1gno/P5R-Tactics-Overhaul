@@ -32,8 +32,13 @@ Alongside the full tactical overhaul, **Tactics Overhaul** eliminates Persona 5 
 - **Boss & Scripted Battle Awareness:** Respects all 7 scripted battle lockouts, Mouse/Forget constraints, *Piggytron* Guard orders, *Execurobo MDL-ED* (preserves Hunger), *Reaper* / *Lavenza* (blocks Karn shields), *Shido* Phase 1 (blocks Tetrakarn), *Lavenza* Phase 2 & Royal *Kaneshiro* Phase 3 bodyguard ailment windows, Disaster Shadows, and Treasure Demons.
 - **Technicals & *Knowing the Heart*:** Leverages P5R's live Technical table natively alongside 0-SP Gun Technicals on Frozen, Shocked, Slept, and Dizzy enemies.
 
+## Debug Logging (Optional)
+- In Reloaded-II, select **Tactics Overhaul** -> **Configure Mod** -> toggle **Enable Debug Logging** (OFF by default).
+- When enabled, every party member's turn-by-turn AI decision (character, tactic, HP/SP, threat level, encounter flags, reason, and chosen skill/action) prints to the Reloaded-II console and—if **Save Logs to File** is enabled—appends to `TacticsOverhaul_Debug.log` inside the mod folder for easy bug reporting.
+- Toggling takes effect live without restarting Persona 5 Royal.
+
 ## Installation (Reloaded-II)
-1. Install **Reloaded-II** and **Persona Essentials (`p5rpc.modloader`)**.
+1. Install **Reloaded-II**, **Persona Essentials (`p5rpc.modloader`)**, and **Reloaded.Memory.SigScan.ReloadedII**.
 2. Install **Tactics Overhaul** via Reloaded-II and enable it in your Persona 5 Royal mod list.
 3. Keep vanilla `BATTLE/SCRIPT/PLAYERAI.BF` unmodified — Reloaded-II loads the override cleanly at runtime.
 

@@ -1,5 +1,5 @@
 // ============================================================================
-// Tactics Overhaul (v1.0.0) - Clean-Room Party Combat AI Engine
+// Tactics Overhaul (v1.0.1) - Clean-Room Party Combat AI Engine
 // Target: Persona 5 Royal (PC / Reloaded-II) -> BATTLE/SCRIPT/PLAYERAI.BF
 //
 // Original P5R-native 4-phase Situation / Capability / Utility Tactical Engine:
@@ -58,6 +58,9 @@ int gCureMask;
 int gPartyHasAilment;
 int gHasChargeActive;
 int gHasConcActive;
+int gLogOrder;           // 0..3 = tactic order, 4=Mouse, 5=Forget, 6=Scripted
+int gLogReason;          // 1..24 decision reason code for DBG_PUT telemetry
+int gLogVal;             // skillId, Baton Pass charId, or action subtype
 
 // ============================================================================
 // Procedure Index 0: Mandatory Engine Entrypoint
@@ -77,7 +80,9 @@ void main_AI_routine()
     // 2. Mouse status (0x00400000): only Guard or safe Melee is permitted
     if (AI_CHK_MYBAD(0x00400000) == 1)
     {
+        gLogOrder = 4;
         ExecuteMouseTurn();
+        EmitTurnLog();
         return;
     }
 
@@ -86,6 +91,10 @@ void main_AI_routine()
     {
         if (AI_ACT_GUARDORDER() != -1)
         {
+            gLogOrder = 6;
+            gLogReason = 1;
+            gLogVal = 0;
+            EmitTurnLog();
             return;
         }
     }
@@ -95,6 +104,10 @@ void main_AI_routine()
     {
         if (AI_ACT_FIXED() != -1)
         {
+            gLogOrder = 6;
+            gLogReason = 2;
+            gLogVal = 0;
+            EmitTurnLog();
             return;
         }
     }
@@ -102,7 +115,9 @@ void main_AI_routine()
     // 5. Forget status (0x40): skills disabled, but Baton Pass / Showtime / Gun / Melee / Guard remain available
     if (AI_CHK_MYBAD(0x40) == 1)
     {
+        gLogOrder = 5;
         ExecuteForgetTurn();
+        EmitTurnLog();
         return;
     }
 
@@ -112,6 +127,7 @@ void main_AI_routine()
 
     // 7. Dispatch to P5R Tactic Order planner
     order = AI_GET_P_ORDER(gActorUid);
+    gLogOrder = order;
     if (order == 0)
     {
         RunTactic_Balanced();
@@ -134,6 +150,7 @@ void main_AI_routine()
     {
         AI_ACT_SKILL(gChosenSkill);
         AI_TAR_UID(gChosenTarget);
+        EmitTurnLog();
         return;
     }
 
@@ -141,6 +158,7 @@ void main_AI_routine()
     {
         ExecuteSafeFallback();
     }
+    EmitTurnLog();
 }
 
 // ============================================================================
@@ -224,8 +242,81 @@ void InitTurnContext()
     gPartyHasAilment = 0;
     gHasChargeActive = 0;
     gHasConcActive = 0;
+    gLogOrder = 0;
+    gLogReason = 0;
+    gLogVal = 0;
 
     AI_ACT_SKILL(0);
+}
+
+void EmitTurnLog()
+{
+    int charId;
+    int order;
+    int threat;
+    int boss;
+    int oneMore;
+    int lockId;
+    int disaster;
+    int hp;
+    int sp;
+    int foeTotal;
+    int foeStand;
+    int reason;
+    int val;
+
+    charId = gActorCharId;
+    if (charId < 0) { charId = 0; }
+    if (charId > 99) { charId = 99; }
+
+    order = gLogOrder;
+    if (order < 0) { order = 0; }
+    if (order > 9) { order = 9; }
+
+    threat = gThreatLevel;
+    if (threat < 0) { threat = 0; }
+    if (threat > 9) { threat = 9; }
+
+    boss = 0;
+    if (gIsBossBattle == 1) { boss = 1; }
+
+    oneMore = 0;
+    if (gIsOneMore == 1) { oneMore = 1; }
+
+    lockId = gBattleLock;
+    if (lockId < 0) { lockId = 0; }
+    if (lockId > 9) { lockId = 9; }
+
+    disaster = 0;
+    if (gIsDisasterPresent == 1) { disaster = 1; }
+
+    hp = gHpPct;
+    if (hp < 0) { hp = 0; }
+    if (hp > 100) { hp = 100; }
+
+    sp = gSpPct;
+    if (sp < 0) { sp = 0; }
+    if (sp > 100) { sp = 100; }
+
+    foeTotal = gEnemyCount;
+    if (foeTotal < 0) { foeTotal = 0; }
+    if (foeTotal > 9) { foeTotal = 9; }
+
+    foeStand = gStandingCount;
+    if (foeStand < 0) { foeStand = 0; }
+    if (foeStand > 9) { foeStand = 9; }
+
+    reason = gLogReason;
+    if (reason < 0) { reason = 0; }
+    if (reason > 99) { reason = 99; }
+
+    val = gLogVal;
+    if (val < 0) { val = 0; }
+    if (val > 9999) { val = 9999; }
+
+    DBG_PUT(100000000 + (charId * 1000000) + (order * 100000) + (threat * 10000) + (boss * 1000) + (oneMore * 100) + (lockId * 10) + disaster);
+    DBG_PUT(200000000 + (hp * 100000) + (sp * 100) + (foeTotal * 10) + foeStand);
+    DBG_PUT(300000000 + (reason * 10000) + val);
 }
 
 void AssessBattleState()
@@ -438,6 +529,7 @@ void CommitSkillTarget(int skillId, int targetUid)
     gChosenSkill = skillId;
     gChosenTarget = targetUid;
     gDecisionState = 1;
+    gLogVal = skillId;
 }
 
 int IsTargetSafeForAttr(int uid, int attr)
@@ -632,6 +724,8 @@ void ExecuteMouseTurn()
     if (gBattleLock != 5)
     {
         AI_ACT_DEFENSE();
+        gLogReason = 3;
+        gLogVal = 1;
         return;
     }
 
@@ -641,11 +735,15 @@ void ExecuteMouseTurn()
     {
         AI_ACT_ATTACK();
         AI_TAR_UID(uid);
+        gLogReason = 3;
+        gLogVal = 2;
         return;
     }
 
     AI_ACT_ATTACK();
     AI_TAR_NOTHANSYA(0);
+    gLogReason = 3;
+    gLogVal = 3;
 }
 
 void ExecuteForgetTurn()
@@ -824,6 +922,8 @@ int TryWeightedBatonPass(int tacticMode)
     {
         AI_ACT_TAKEOVER(bestId);
         gDecisionState = 2;
+        gLogReason = 4;
+        gLogVal = bestId;
         return 1;
     }
 
@@ -850,6 +950,8 @@ int TryShowtime(int allowUrgent)
     {
         AI_ACT_SP_ATTACK();
         gDecisionState = 2;
+        gLogReason = 5;
+        gLogVal = 0;
         return 1;
     }
 
@@ -870,6 +972,7 @@ int TryGuidingTendril()
         uid = AI_GET_UNILVMAX_EN();
         if (uid != -1)
         {
+            gLogReason = 6;
             CommitSkillTarget(299, uid);
             return 1;
         }
@@ -925,11 +1028,14 @@ int TryEmergencyRevive()
         if (AI_ACT_REZ() != -1)
         {
             gDecisionState = 2;
+            gLogReason = 7;
+            gLogVal = 0;
             return 1;
         }
         return 0;
     }
 
+    gLogReason = 7;
     // Holy Benevolence (214, rk=0): all-ally 100% revive
     if (AI_CHK_MYABLESKIL(214) == 1)
     {
@@ -971,6 +1077,8 @@ int TryPartyHealing(int stThreshold, int aoeThreshold, int conserveMode)
     {
         return 0;
     }
+
+    gLogReason = 8;
 
     // Prioritize Joker whenever Joker is below threshold
     jokerUid = AI_GET_UNI(0, 1);
@@ -1157,6 +1265,8 @@ int TryStatusCure(int urgentOnly)
         return 0;
     }
 
+    gLogReason = 9;
+
     if (urgentOnly == 1)
     {
         scanMask = 0x0F3E;
@@ -1329,6 +1439,8 @@ int TryGunWeaknessKnockdown()
         AI_ACT_GUN();
         AI_TAR_UID(uid);
         gDecisionState = 2;
+        gLogReason = 10;
+        gLogVal = 0;
         return 1;
     }
 
@@ -1364,6 +1476,7 @@ int TryKnockdownWeakness(int allowSpSkills, int physHpFloor)
         return 0;
     }
 
+    gLogReason = 11;
     // 2. Elemental Magic Weaknesses (attr 2..9)
     if ((gBattleLock != 2) && (gCapMagic == 1))
     {
@@ -1455,6 +1568,8 @@ int TryGunTechnical()
         AI_ACT_GUN();
         AI_TAR_UID(uid);
         gDecisionState = 2;
+        gLogReason = 12;
+        gLogVal = 0;
         return 1;
     }
 
@@ -1505,6 +1620,8 @@ int TryTechnicalExploit(int allowSpSkills)
     if (AI_ACT_TECHNICAL() != -1)
     {
         gDecisionState = 2;
+        gLogReason = 13;
+        gLogVal = 0;
         return 1;
     }
 
@@ -1521,6 +1638,7 @@ int TryDispelUtility()
     }
 
     // 1. Barrier breakers when enemy shields block party offense
+    gLogReason = 14;
     if ((AI_CHK_ENHOJO(0x4000) == 1) && (AI_CHK_MYABLESKIL(375) == 1))
     {
         targetUid = AI_GET_UNIHOJO_ON_EN(0x4000);
@@ -1582,6 +1700,8 @@ int TryChargeOrConcentrate(int allowOnNonBoss, int allowSelf)
     {
         return 0;
     }
+
+    gLogReason = 15;
 
     if ((gIsBossBattle == 0) && (allowOnNonBoss == 0))
     {
@@ -1750,6 +1870,7 @@ int TrySupportAndUtility(int defensiveFirst)
         return 1;
     }
 
+    gLogReason = 16;
     bossTarget = AI_GET_UNILVMAX_EN();
     if (bossTarget == -1)
     {
@@ -1964,6 +2085,8 @@ int TryElementalBreak()
         return 0;
     }
 
+    gLogReason = 17;
+
     // Verified P5R SKILL.TBL element IDs: 2=Fire, 3=Ice, 4=Elec, 5=Wind, 6=Psy, 7=Nuke
     if ((AI_CHK_MYABLESKIL(385) == 1) && (AI_CHK_MYATTRSKIL(2) == 1) && (AI_CHK_ENHOJO(0x00010000) == 0) && (AI_CHK_UNINOMAL(targetUid, 2) == 0))
     {
@@ -2051,6 +2174,8 @@ int TryAilmentPlay()
     if (AI_ACT_BADSKILL() != -1)
     {
         gDecisionState = 2;
+        gLogReason = 18;
+        gLogVal = 0;
         return 1;
     }
 
@@ -2061,6 +2186,8 @@ int TryRoyalUniqueAndAlmightyOffense(int physHpFloor, int magicMode)
 {
     int uid;
     int downedUid;
+
+    gLogReason = 21;
 
     // 1. Magic / Almighty finishers ONLY when magicMode == 1 (gated by elem-10 ownership for speed!)
     if ((magicMode == 1) && (gBattleLock != 2) && (gCapMagic == 1) && (AI_CHK_MYATTRSKIL(10) == 1))
@@ -2217,12 +2344,14 @@ int TrySafePhysHighSkill(int physHpFloor)
     }
 
     // 1. AoE Phys if multi-enemy and completely safe (no Shock, no Tetrakarn, no Disaster, no immune)
+    gLogReason = 21;
     if (IsAoESafeForAttr(0) == 1)
     {
         res = AI_ACT_HIGHSKILL(2);
         if ((res != -1) && (res != 0))
         {
             gDecisionState = 2;
+            gLogVal = 9001;
             return 1;
         }
     }
@@ -2243,6 +2372,7 @@ int TrySafePhysHighSkill(int physHpFloor)
             if ((res != -1) && (res != 0))
             {
                 gDecisionState = 2;
+                gLogVal = 9002;
                 return 1;
             }
         }
@@ -2263,6 +2393,7 @@ int TrySafeMagicHighSkill()
         return 0;
     }
 
+    gLogReason = 21;
     // 1. Per-element AoE-safe scan (NEVER casts AoE magic if any enemy Drains, Repels, Nulls, or Makarakarns that element!)
     if ((gEnemyCount >= 2) && (gSingleTargetOnly == 0) && (gIsDisasterPresent == 0))
     {
@@ -2307,12 +2438,14 @@ int TrySafeMagicHighSkill()
     }
 
     // 3. Pure ST Magic macro fallback ONLY when no Makarakarn is active
+    gLogReason = 21;
     if (AI_CHK_ENHOJO(0x8000) == 0)
     {
         res = AI_ACT_HIGHSKILL(3);
         if ((res != -1) && (res != 0))
         {
             gDecisionState = 2;
+            gLogVal = 9003;
             return 1;
         }
     }
@@ -2331,6 +2464,7 @@ int TryCriticalHitPlay(int physHpFloor, int allowSpBuffs)
     }
 
     // 1. Crit-rate boosters first if not already active (skipped when allowSpBuffs == 0 in Conserve SP!)
+    gLogReason = 19;
     if ((allowSpBuffs == 1) && (gBattleLock != 3))
     {
         if ((AI_CHK_MYABLESKIL(303) == 1) && (AI_GET_UNIHOJO_OFF_FR(0x1000) != -1))
@@ -2415,6 +2549,7 @@ int TryLowHpTrashFinisher()
     {
         if (TrySafeFinisherOrFreeAttack() == 1)
         {
+            gLogReason = 20;
             return 1;
         }
     }
@@ -2529,6 +2664,7 @@ int TryProbeUnknownAffinity(int allowSpSkills, int physHpFloor)
     }
 
     // 1. Free 0-SP Gun probe on enemy with unknown Gun affinity
+    gLogReason = 22;
     if ((gBattleLock != 1) && (AI_GET_BULLET() > 0))
     {
         uid = AI_GET_UNI_NOANALYZE(1);
@@ -2537,6 +2673,7 @@ int TryProbeUnknownAffinity(int allowSpSkills, int physHpFloor)
             AI_ACT_GUN();
             AI_TAR_UID(uid);
             gDecisionState = 2;
+            gLogVal = 9010;
             return 1;
         }
     }
@@ -2607,6 +2744,8 @@ int TrySafeFinisherOrFreeAttack()
             AI_ACT_GUN();
             AI_TAR_GUN_KILL_EN();
             gDecisionState = 2;
+            gLogReason = 23;
+            gLogVal = 1;
             return 1;
         }
     }
@@ -2621,6 +2760,8 @@ int TrySafeFinisherOrFreeAttack()
                 AI_ACT_GUN();
                 AI_TAR_HOUMA();
                 gDecisionState = 2;
+                gLogReason = 23;
+                gLogVal = 2;
                 return 1;
             }
         }
@@ -2635,6 +2776,8 @@ int TrySafeFinisherOrFreeAttack()
             AI_ACT_ATTACK();
             AI_TAR_UID(uid);
             gDecisionState = 2;
+            gLogReason = 23;
+            gLogVal = 3;
             return 1;
         }
     }
@@ -2648,6 +2791,8 @@ int TrySafeFinisherOrFreeAttack()
             AI_ACT_GUN();
             AI_TAR_UID(uid);
             gDecisionState = 2;
+            gLogReason = 23;
+            gLogVal = 4;
             return 1;
         }
     }
@@ -2672,6 +2817,8 @@ void ExecuteSafeFallback()
     {
         AI_ACT_DEFENSE();
         gDecisionState = 2;
+        gLogReason = 24;
+        gLogVal = 9020;
         return;
     }
 
@@ -2692,6 +2839,8 @@ void ExecuteSafeFallback()
                         AI_ACT_SKILL(skillId);
                         AI_TAR_UID(uid);
                         gDecisionState = 2;
+                        gLogReason = 24;
+                        gLogVal = skillId;
                         return;
                     }
                 }
@@ -2711,6 +2860,8 @@ void ExecuteSafeFallback()
                 AI_ACT_SKILL(297);
                 AI_TAR_UID(uid);
                 gDecisionState = 2;
+                gLogReason = 24;
+                gLogVal = 297;
                 return;
             }
             if ((gSingleTargetOnly == 0) && (gIsDisasterPresent == 0))
@@ -2720,6 +2871,8 @@ void ExecuteSafeFallback()
                     AI_ACT_SKILL(72);
                     AI_TAR_UID(uid);
                     gDecisionState = 2;
+                    gLogReason = 24;
+                    gLogVal = 72;
                     return;
                 }
                 if (AI_CHK_MYABLESKIL(71) == 1)
@@ -2727,6 +2880,8 @@ void ExecuteSafeFallback()
                     AI_ACT_SKILL(71);
                     AI_TAR_UID(uid);
                     gDecisionState = 2;
+                    gLogReason = 24;
+                    gLogVal = 71;
                     return;
                 }
                 if (AI_CHK_MYABLESKIL(70) == 1)
@@ -2734,6 +2889,8 @@ void ExecuteSafeFallback()
                     AI_ACT_SKILL(70);
                     AI_TAR_UID(uid);
                     gDecisionState = 2;
+                    gLogReason = 24;
+                    gLogVal = 70;
                     return;
                 }
             }
@@ -2747,12 +2904,16 @@ void ExecuteSafeFallback()
         AI_ACT_ATTACK();
         AI_TAR_UID(uid);
         gDecisionState = 2;
+        gLogReason = 24;
+        gLogVal = 9021;
         return;
     }
 
     AI_ACT_ATTACK();
     AI_TAR_NOTHANSYA(0);
     gDecisionState = 2;
+    gLogReason = 24;
+    gLogVal = 9022;
 }
 
 // ============================================================================

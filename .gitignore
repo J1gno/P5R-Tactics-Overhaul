@@ -1,4 +1,6 @@
-*.log
+﻿*.log
 *.7z
 *.zip
 *.ReleaseMetadata.json
+bin/
+obj/

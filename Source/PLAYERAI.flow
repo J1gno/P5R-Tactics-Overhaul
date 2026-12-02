@@ -58,6 +58,7 @@ int gLowestAllyHpPct;
 int gJokerHpPct;
 int gPartyHurtCount;
 int gCureMask;
+int gPartyHasAilment;
 int gHasChargeActive;
 int gHasConcActive;
 
@@ -225,6 +226,7 @@ void InitTurnContext()
     gJokerHpPct = 100;
     gPartyHurtCount = 0;
     gCureMask = 0x0FFF;
+    gPartyHasAilment = 0;
     gHasChargeActive = 0;
     gHasConcActive = 0;
 
@@ -239,26 +241,37 @@ void AssessBattleState()
     int pct;
     int jokerUid;
 
-    // 1. Boss-specific P5R encounter rules
-    if ((AI_CHK_ENID(222) == 1) || (AI_CHK_ENID(478) == 1))
+    // 1. Boss-specific P5R encounter rules (Reaper checked always; story bosses gated by gIsBossBattle)
+    if (AI_CHK_ENID(190) == 1)
     {
-        gBossKeepHunger = 1; // Execurobo MDL-ED: preserve Hunger
+        gBossNoKarn = 1; // Reaper: never erect Karn/Life Wall
     }
-    if ((AI_CHK_ENID(190) == 1) || (AI_CHK_ENID(464) == 1))
+    if (gIsBossBattle == 1)
     {
-        gBossNoKarn = 1; // Reaper / Lavenza: never erect Karn/Life Wall
-    }
-    if (AI_CHK_ENID(233) == 1)
-    {
-        gBossNoTetra = 1; // Shido P1: never erect Tetrakarn/Life Wall
-    }
-    if (((AI_CHK_ENID(464) == 1) && (GET_COUNT(318) == 2)) || (AI_CHK_ENID(522) == 1) || (AI_CHK_ENID(523) == 1))
-    {
-        gBossAilmentOk = 1; // Lavenza Phase 2 or Kaneshiro Phase 3 bodyguards
-    }
-    if ((AI_CHK_ENID(464) == 1) && (GET_COUNT(318) == 3))
-    {
-        gBossCritPhase = 1; // Lavenza Phase 3: Critical hit required every turn
+        if ((AI_CHK_ENID(222) == 1) || (AI_CHK_ENID(478) == 1))
+        {
+            gBossKeepHunger = 1; // Execurobo MDL-ED: preserve Hunger
+        }
+        if (AI_CHK_ENID(464) == 1)
+        {
+            gBossNoKarn = 1; // Lavenza: never erect Karn/Life Wall
+            if (GET_COUNT(318) == 2)
+            {
+                gBossAilmentOk = 1; // Lavenza Phase 2: ailments allowed
+            }
+            if (GET_COUNT(318) == 3)
+            {
+                gBossCritPhase = 1; // Lavenza Phase 3: Critical hit required
+            }
+        }
+        if (AI_CHK_ENID(233) == 1)
+        {
+            gBossNoTetra = 1; // Shido P1: never erect Tetrakarn/Life Wall
+        }
+        if ((AI_CHK_ENID(522) == 1) || (AI_CHK_ENID(523) == 1))
+        {
+            gBossAilmentOk = 1; // Royal Kaneshiro Phase 3 bodyguards
+        }
     }
 
     if (gBossKeepHunger == 1)
@@ -274,7 +287,7 @@ void AssessBattleState()
     gHasChargeActive = AI_CHK_MYHOJO(0x0100);
     gHasConcActive = AI_CHK_MYHOJO(0x0200);
 
-    // 3. Scan active party HP & KO state (IDs 1..10, skipping navigator 8)
+    // 3. Scan active party HP & KO state (Joker checked directly, loop IDs 2..10 skipping navigator 8)
     gKoPresent = AI_CHK_FRBAD(0x00080000);
     gLowestAllyUid = gActorUid;
     gLowestAllyHpPct = gHpPct;
@@ -283,14 +296,26 @@ void AssessBattleState()
     jokerUid = AI_GET_UNI(0, 1);
     if (jokerUid != -1)
     {
-        maxHp = AI_GET_P_MAX_HP(jokerUid);
-        if (maxHp > 0)
+        if ((gKoPresent == 0) || (AI_CHK_UNIBAD(jokerUid, 0x00080000) == 0))
         {
-            gJokerHpPct = (100 * AI_GET_P_NOW_HP(jokerUid)) / maxHp;
+            maxHp = AI_GET_P_MAX_HP(jokerUid);
+            if (maxHp > 0)
+            {
+                gJokerHpPct = (100 * AI_GET_P_NOW_HP(jokerUid)) / maxHp;
+                if (gJokerHpPct < gLowestAllyHpPct)
+                {
+                    gLowestAllyHpPct = gJokerHpPct;
+                    gLowestAllyUid = jokerUid;
+                }
+                if (gJokerHpPct <= 70)
+                {
+                    gPartyHurtCount = gPartyHurtCount + 1;
+                }
+            }
         }
     }
 
-    id = 1;
+    id = 2;
     while (id <= 10)
     {
         if (id != 8)
@@ -298,20 +323,23 @@ void AssessBattleState()
             if (AI_CHK_ID_FRTARGET(id) == 1)
             {
                 uid = AI_GET_UNI(0, id);
-                if ((uid != -1) && (AI_CHK_UNIBAD(uid, 0x00080000) == 0))
+                if (uid != -1)
                 {
-                    maxHp = AI_GET_P_MAX_HP(uid);
-                    if (maxHp > 0)
+                    if ((gKoPresent == 0) || (AI_CHK_UNIBAD(uid, 0x00080000) == 0))
                     {
-                        pct = (100 * AI_GET_P_NOW_HP(uid)) / maxHp;
-                        if (pct < gLowestAllyHpPct)
+                        maxHp = AI_GET_P_MAX_HP(uid);
+                        if (maxHp > 0)
                         {
-                            gLowestAllyHpPct = pct;
-                            gLowestAllyUid = uid;
-                        }
-                        if (pct <= 70)
-                        {
-                            gPartyHurtCount = gPartyHurtCount + 1;
+                            pct = (100 * AI_GET_P_NOW_HP(uid)) / maxHp;
+                            if (pct < gLowestAllyHpPct)
+                            {
+                                gLowestAllyHpPct = pct;
+                                gLowestAllyUid = uid;
+                            }
+                            if (pct <= 70)
+                            {
+                                gPartyHurtCount = gPartyHurtCount + 1;
+                            }
                         }
                     }
                 }
@@ -321,19 +349,20 @@ void AssessBattleState()
     }
 
     // 4. Compute discrete Party Threat Tier (0=Safe, 1=Caution, 2=Danger, 3=Critical)
+    gPartyHasAilment = AI_CHK_FRBAD(gCureMask);
     gThreatLevel = 0;
 
-    if ((gLowestAllyHpPct <= 75) || (gPartyHurtCount >= 2) || (AI_CHK_FRBAD(gCureMask) == 1) || (AI_CHK_ENHOJO(0x01) == 1))
+    if ((gLowestAllyHpPct <= 75) || (gPartyHurtCount >= 2) || (gPartyHasAilment == 1) || (AI_CHK_ENHOJO(0x01) == 1))
     {
         gThreatLevel = 1;
     }
 
-    if ((gLowestAllyHpPct <= 55) || (gJokerHpPct <= 65) || (AI_CHK_FRBAD(0x0F3E) == 1) || ((gIsBossBattle == 1) && ((AI_CHK_ENHOJO(0x01) == 1) || (AI_CHK_FRHOJO(0x20) == 1))))
+    if ((gLowestAllyHpPct <= 55) || (gJokerHpPct <= 65) || ((gPartyHasAilment == 1) && (AI_CHK_FRBAD(0x0F3E) == 1)) || ((gIsBossBattle == 1) && ((AI_CHK_ENHOJO(0x01) == 1) || (AI_CHK_FRHOJO(0x20) == 1))))
     {
         gThreatLevel = 2;
     }
 
-    if ((gKoPresent == 1) || (gJokerHpPct <= 45) || (gLowestAllyHpPct <= 35) || (AI_CHK_FRALLHP(50) == 1) || (AI_CHK_FRBAD(0x0C00) == 1))
+    if ((gKoPresent == 1) || (gJokerHpPct <= 45) || (gLowestAllyHpPct <= 35) || (AI_CHK_FRALLHP(50) == 1) || ((gPartyHasAilment == 1) && (AI_CHK_FRBAD(0x0C00) == 1)))
     {
         gThreatLevel = 3;
     }
@@ -343,32 +372,38 @@ void ScanActorCapabilities()
 {
     int attr;
 
-
-    // 0x0001: Revive
-    if ((AI_CHK_MYABLESKIL(214) == 1) || (AI_CHK_MYABLESKIL(311) == 1) || (AI_CHK_MYABLESKIL(310) == 1))
+    // Lazy-gated Revive check (only needed when an ally is KO'd)
+    if (gKoPresent == 1)
     {
-        gCapRez = 1;
+        if ((AI_CHK_MYABLESKIL(214) == 1) || (AI_CHK_MYABLESKIL(311) == 1) || (AI_CHK_MYABLESKIL(310) == 1))
+        {
+            gCapRez = 1;
+        }
     }
 
-    // 0x0002: AoE Heal
-    if ((AI_CHK_MYABLESKIL(318) == 1) || (AI_CHK_MYABLESKIL(307) == 1) || (AI_CHK_MYABLESKIL(306) == 1) || (AI_CHK_MYABLESKIL(305) == 1))
+    // Lazy-gated Heal checks (only needed when an ally is <= 75% HP or Critical threat)
+    if ((gLowestAllyHpPct <= 75) || (gThreatLevel >= 3))
     {
-        gCapAoeHeal = 1;
+        if ((AI_CHK_MYABLESKIL(318) == 1) || (AI_CHK_MYABLESKIL(307) == 1) || (AI_CHK_MYABLESKIL(306) == 1) || (AI_CHK_MYABLESKIL(305) == 1))
+        {
+            gCapAoeHeal = 1;
+        }
+        if ((AI_CHK_MYABLESKIL(302) == 1) || (AI_CHK_MYABLESKIL(301) == 1) || (AI_CHK_MYABLESKIL(300) == 1) || (AI_CHK_MYABLESKIL(183) == 1))
+        {
+            gCapStHeal = 1;
+        }
     }
 
-    // 0x0004: ST Heal (includes Champion's Cup 183)
-    if ((AI_CHK_MYABLESKIL(302) == 1) || (AI_CHK_MYABLESKIL(301) == 1) || (AI_CHK_MYABLESKIL(300) == 1) || (AI_CHK_MYABLESKIL(183) == 1))
+    // Lazy-gated Status Cure check (only needed when an ally has a curable ailment)
+    if (gPartyHasAilment == 1)
     {
-        gCapStHeal = 1;
+        if ((AI_CHK_MYABLESKIL(318) == 1) || (AI_CHK_MYABLESKIL(316) == 1) || (AI_CHK_MYABLESKIL(186) == 1) || (AI_CHK_MYABLESKIL(315) == 1) || (AI_CHK_MYABLESKIL(330) == 1) || (AI_CHK_MYABLESKIL(325) == 1) || (AI_CHK_MYABLESKIL(327) == 1) || (AI_CHK_MYABLESKIL(328) == 1) || (AI_CHK_MYABLESKIL(331) == 1) || (AI_CHK_MYABLESKIL(329) == 1))
+        {
+            gCapCure = 1;
+        }
     }
 
-    // 0x0008: Status Cure (includes Wings of Wisdom 186)
-    if ((AI_CHK_MYABLESKIL(318) == 1) || (AI_CHK_MYABLESKIL(316) == 1) || (AI_CHK_MYABLESKIL(186) == 1) || (AI_CHK_MYABLESKIL(315) == 1) || (AI_CHK_MYABLESKIL(330) == 1) || (AI_CHK_MYABLESKIL(325) == 1) || (AI_CHK_MYABLESKIL(327) == 1) || (AI_CHK_MYABLESKIL(328) == 1) || (AI_CHK_MYABLESKIL(331) == 1) || (AI_CHK_MYABLESKIL(329) == 1))
-    {
-        gCapCure = 1;
-    }
-
-    // 0x0010: Offensive Magic (elem 2..9 OR explicit offensive Almighty 70/71/72/297)
+    // Offensive Magic (elem 2..9 OR explicit offensive Almighty 70/71/72/297)
     attr = 2;
     while (attr <= 9)
     {
@@ -379,30 +414,34 @@ void ScanActorCapabilities()
         }
         attr = attr + 1;
     }
-    if ((AI_CHK_MYABLESKIL(70) == 1) || (AI_CHK_MYABLESKIL(71) == 1) || (AI_CHK_MYABLESKIL(72) == 1) || (AI_CHK_MYABLESKIL(297) == 1))
+    if (gCapMagic == 0)
     {
-        gCapMagic = 1;
+        if ((AI_CHK_MYABLESKIL(70) == 1) || (AI_CHK_MYABLESKIL(71) == 1) || (AI_CHK_MYABLESKIL(72) == 1) || (AI_CHK_MYABLESKIL(297) == 1))
+        {
+            gCapMagic = 1;
+        }
     }
 
-    // 0x0020: Phys / Gun Skill (including rk=0 Royal unique Phys skills)
+    // Phys / Gun Skill (including rk=0 Royal unique Phys skills)
     if ((AI_CHK_MYATTRSKIL(0) == 1) || (AI_CHK_MYATTRSKIL(1) == 1) || (AI_CHK_MYABLESKIL(279) == 1) || (AI_CHK_MYABLESKIL(291) == 1) || (AI_CHK_MYABLESKIL(298) == 1))
     {
         gCapPhys = 1;
     }
 
-    // 0x0040: Phys Boost (Charge / Fighting Spirit / Tyrant's Will)
-    if ((AI_CHK_MYABLESKIL(360) == 1) || (AI_CHK_MYABLESKIL(290) == 1) || (AI_CHK_MYABLESKIL(189) == 1))
+    // Lazy-gated Phys/Magic Boost checks (only needed when setup turns are permitted)
+    if ((gThreatLevel <= 1) && (gBattleLock != 3))
     {
-        gCapPhysBoost = 1;
+        if ((AI_CHK_MYABLESKIL(360) == 1) || (AI_CHK_MYABLESKIL(290) == 1) || (AI_CHK_MYABLESKIL(189) == 1))
+        {
+            gCapPhysBoost = 1;
+        }
+        if ((AI_CHK_MYABLESKIL(361) == 1) || (AI_CHK_MYABLESKIL(294) == 1) || (AI_CHK_MYABLESKIL(187) == 1))
+        {
+            gCapMagBoost = 1;
+        }
     }
 
-    // 0x0080: Magic Boost (Concentrate / High Energy / President's Insight)
-    if ((AI_CHK_MYABLESKIL(361) == 1) || (AI_CHK_MYABLESKIL(294) == 1) || (AI_CHK_MYABLESKIL(187) == 1))
-    {
-        gCapMagBoost = 1;
-    }
-
-    // 0x0200: AoE Gun User (Ann=4, Haru=7)
+    // AoE Gun User (Ann=4, Haru=7)
     if ((gActorCharId == 4) || (gActorCharId == 7))
     {
         gCapAoeGun = 1;
@@ -1909,7 +1948,7 @@ int TryElementalBreak()
 {
     int targetUid;
 
-    if (gBattleLock == 3)
+    if ((gBattleLock == 3) || (gCapMagic == 0))
     {
         return 0;
     }
@@ -2009,13 +2048,13 @@ int TryAilmentPlay()
     return 0;
 }
 
-int TryRoyalUniqueAndAlmightyOffense(int physHpFloor, int preferMagic)
+int TryRoyalUniqueAndAlmightyOffense(int physHpFloor, int magicMode)
 {
     int uid;
     int downedUid;
 
-    // 1. Magic / Almighty finishers (Rebellion Blade 297, Megidolaon 72, Megidola 71, Megido 70)
-    if ((gBattleLock != 2) && ((preferMagic == 1) || (gHasChargeActive == 0)))
+    // 1. Magic / Almighty finishers ONLY when magicMode == 1 (never leaks SP skills in Conserve SP or duplicates!)
+    if ((magicMode == 1) && (gBattleLock != 2) && (gCapMagic == 1))
     {
         if (AI_CHK_MYABLESKIL(297) == 1) // Rebellion Blade (rk=0, colossal + Down bonus!)
         {
@@ -2069,8 +2108,8 @@ int TryRoyalUniqueAndAlmightyOffense(int physHpFloor, int preferMagic)
         }
     }
 
-    // 2. Royal Unique Phys Skills (rk=0: Laevateinn 279, Masquerade 298, Miracle Rush 291)
-    if ((gBattleLock != 1) && (gIsNoPhysZone == 0) && (gHpPct >= physHpFloor) && ((preferMagic == 0) || (gHasConcActive == 0)))
+    // 2. Royal Unique Phys Skills (rk=0: Laevateinn 279, Masquerade 298, Miracle Rush 291) ONLY when magicMode == 0
+    if ((magicMode == 0) && (gBattleLock != 1) && (gIsNoPhysZone == 0) && (gHpPct >= physHpFloor))
     {
         if ((AI_CHK_MYABLESKIL(291) == 1) && (IsAoESafeForAttr(0) == 1)) // Miracle Rush (AoE crit)
         {
@@ -2101,8 +2140,8 @@ int TryRoyalUniqueAndAlmightyOffense(int physHpFloor, int preferMagic)
         }
     }
 
-    // 3. Explicit Gun Skills (Riot Gun 227, Triple Down 225, One-shot Kill 226, Double Shot 228, Snap 224)
-    if ((gBattleLock != 1) && (gIsNoPhysZone == 0) && (gHpPct >= physHpFloor) && ((preferMagic == 0) || (gHasConcActive == 0)))
+    // 3. Explicit Gun Skills (Riot Gun 227, Triple Down 225, One-shot Kill 226, Double Shot 228, Snap 224) ONLY when magicMode == 0
+    if ((magicMode == 0) && (gBattleLock != 1) && (gIsNoPhysZone == 0) && (gHpPct >= physHpFloor))
     {
         if (IsAoESafeForAttr(1) == 1)
         {
@@ -2818,8 +2857,8 @@ void RunTactic_Balanced()
 // Order 1: Full Assault (High-Tempo Damage & Knockdown Planner)
 void RunTactic_Offense()
 {
-    // 1. Minimal emergency Joker-only survival when Joker is critical (<= 35% HP)
-    if ((gJokerHpPct <= 35) && (gKoPresent == 0))
+    // 1. Minimal emergency Joker-only survival when Joker is critical (<= 35% HP), even if another ally is KO'd!
+    if (gJokerHpPct <= 35)
     {
         if (TryPartyHealing(35, 35, 0) == 1)
         {

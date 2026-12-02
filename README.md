@@ -1,4 +1,4 @@
-# Tactics Overhaul (v1.0.0)
+# Tactics Overhaul
 
 **Tactics Overhaul** is a clean-room, ground-up party combat AI overhaul for **Persona 5 Royal (PC / Reloaded-II)**, engineered specifically around Persona 5 Royal's native FlowScript battle engine (`BATTLE/SCRIPT/PLAYERAI.BF`).
 

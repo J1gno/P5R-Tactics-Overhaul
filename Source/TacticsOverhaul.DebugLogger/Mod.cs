@@ -47,11 +47,15 @@ public sealed unsafe class Mod : IMod
     private readonly TurnDecoder _decoder = new();
     private readonly object _logLock = new();
     private bool _wroteSessionHeader;
+    private bool _sawFirstPacket;
+    private int _unexpectedPacketCount;
+    private int _errorCount;
 
     private DbgPutDelegate? _dbgPutDelegate;
     private GetIntArgDelegate? _getIntArg;
     private IntPtr* _patchedFnSlot;
     private IntPtr _originalFnPtr;
+    private nint _getIntArgAddr;
 
     public void StartEx(IModLoaderV1 loader, IModConfigV1 modConfig)
     {
@@ -131,6 +135,7 @@ public sealed unsafe class Mod : IMod
 
             int relCall = *(int*)(aiRndFn + 9);
             nint getIntArgAddr = aiRndFn + 13 + relCall;
+            _getIntArgAddr = getIntArgAddr;
 
             _getIntArg = Marshal.GetDelegateForFunctionPointer<GetIntArgDelegate>(getIntArgAddr);
             _dbgPutDelegate = OnDbgPut;
@@ -167,6 +172,28 @@ public sealed unsafe class Mod : IMod
         try
         {
             int arg = _getIntArg(0);
+            if (!_sawFirstPacket)
+            {
+                _sawFirstPacket = true;
+                string info = $"[TacticsOverhaul] First telemetry packet received (raw={arg}).";
+                _logger?.WriteLineAsync(info, Color.LimeGreen);
+                if (_config.LogToFile)
+                    AppendToLogFile(info);
+            }
+
+            if (arg < 100_000_000 || arg >= 400_000_000)
+            {
+                if (_unexpectedPacketCount < 10)
+                {
+                    _unexpectedPacketCount++;
+                    string warn = $"[TacticsOverhaul] Unexpected DBG_PUT raw arg={arg} (0x{arg:X8})";
+                    _logger?.WriteLineAsync(warn, Color.Orange);
+                    if (_config.LogToFile)
+                        AppendToLogFile(warn);
+                }
+                return 1;
+            }
+
             string? line = _decoder.Feed(arg);
             if (line != null)
             {
@@ -177,9 +204,16 @@ public sealed unsafe class Mod : IMod
                 }
             }
         }
-        catch
+        catch (Exception ex)
         {
-            // Telemetry must never interrupt battle execution.
+            if (_errorCount < 10)
+            {
+                _errorCount++;
+                string err = $"[TacticsOverhaul] Error in OnDbgPut: {ex.GetType().Name}: {ex.Message}";
+                _logger?.WriteLineAsync(err, Color.OrangeRed);
+                if (_config.LogToFile)
+                    AppendToLogFile(err);
+            }
         }
 
         return 1;
@@ -204,7 +238,12 @@ public sealed unsafe class Mod : IMod
     private void AnnounceEnabled()
     {
         string fileHint = _config.LogToFile ? $" (file: {_logFilePath})" : " (console only)";
-        _logger?.WriteLine($"[TacticsOverhaul] Debug logging ENABLED{fileHint}", Color.LimeGreen);
+        string msg = $"[TacticsOverhaul] Debug logging ENABLED{fileHint} | Hook slot=0x{(nint)_patchedFnSlot:X}, orig=0x{_originalFnPtr:X}, GetIntArg=0x{_getIntArgAddr:X}";
+        _logger?.WriteLine(msg, Color.LimeGreen);
+        if (_config.LogToFile)
+        {
+            AppendToLogFile(msg);
+        }
     }
 
     private void AppendToLogFile(string line)
@@ -222,9 +261,13 @@ public sealed unsafe class Mod : IMod
                 File.AppendAllText(_logFilePath, line + Environment.NewLine);
             }
         }
-        catch
+        catch (Exception ex)
         {
-            // Disk I/O errors must never crash the game.
+            if (_errorCount < 10)
+            {
+                _errorCount++;
+                _logger?.WriteLineAsync($"[TacticsOverhaul] Warning: Failed writing log file '{_logFilePath}': {ex.Message}", Color.Orange);
+            }
         }
     }
 

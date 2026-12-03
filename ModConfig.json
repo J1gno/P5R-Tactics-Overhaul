@@ -2,7 +2,7 @@
   "ModId": "p5rpc.tacticsoverhaul",
   "ModName": "Tactics Overhaul",
   "ModAuthor": "J1gno",
-  "ModVersion": "1.0.1",
+  "ModVersion": "1.0.2",
   "ModDescription": "Clean-room tactical party combat AI overhaul for Persona 5 Royal featuring dynamic capability scanning, threat-tiered survival, weighted Baton Pass scoring, multi-affinity safety, and full Royal boss/skill support.",
   "ModDll": "p5rpc.tacticsoverhaul.dll",
   "ModIcon": "Preview.png",
@@ -164,7 +164,7 @@
       "UserName": "J1gno",
       "RepositoryName": "P5R-Tactics-Overhaul",
       "UseReleaseTag": true,
-      "AssetFileName": "p5rpc_tacticsoverhaul1_0_1.7z"
+      "AssetFileName": "p5rpc_tacticsoverhaul1_0_2.7z"
     },
     "GameBanana": {
       "ItemType": "Mod",

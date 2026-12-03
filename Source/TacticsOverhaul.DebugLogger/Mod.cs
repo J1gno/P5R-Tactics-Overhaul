@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Drawing;
 using System.Runtime.InteropServices;
@@ -11,6 +13,7 @@ namespace TacticsOverhaul.DebugLogger;
 public sealed unsafe class Mod : IMod
 {
     private const string CommTableSignature = "4C 8D 3D ?? ?? ?? ?? 8B F5";
+    private const string PlayerAiLoaderSignature = "48 8D 95 D0 03 00 00 48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 63 9D D0 03 00 00 48 8B F8";
     private const int DbgPutIndex = 0x6B;
     private const uint PageReadWrite = 0x04;
 
@@ -45,8 +48,12 @@ public sealed unsafe class Mod : IMod
     private string _logFilePath = string.Empty;
 
     private readonly TurnDecoder _decoder = new();
-    private readonly object _logLock = new();
+    private readonly ConcurrentQueue<string> _fileQueue = new();
+    private readonly AutoResetEvent _fileSignal = new(false);
+    private readonly object _writerInitLock = new();
+    private bool _writerStarted;
     private bool _wroteSessionHeader;
+
     private bool _sawFirstPacket;
     private int _unexpectedPacketCount;
     private int _errorCount;
@@ -55,7 +62,10 @@ public sealed unsafe class Mod : IMod
     private GetIntArgDelegate? _getIntArg;
     private IntPtr* _patchedFnSlot;
     private IntPtr _originalFnPtr;
+    private IntPtr _installedFnPtr;
     private nint _getIntArgAddr;
+    private nint _playerAiBufPtrAddr;
+    private bool _ramCheckStarted;
 
     public void StartEx(IModLoaderV1 loader, IModConfigV1 modConfig)
     {
@@ -87,11 +97,96 @@ public sealed unsafe class Mod : IMod
 
             InstallCommHook(baseAddress + result.Offset);
         });
+
+        startupScanner.AddMainModuleScan(PlayerAiLoaderSignature, result =>
+        {
+            if (!result.Found)
+                return;
+
+            ResolvePlayerAiBufPtr(baseAddress + result.Offset);
+        });
     }
 
     public void Start(IModLoaderV1 loader)
     {
         // Reloaded-II calls StartEx for IModV2 implementations.
+    }
+
+    private void ResolvePlayerAiBufPtr(nint matchAddr)
+    {
+        try
+        {
+            // +7: 48 8D 0D [disp32] -> lea rcx, ["battle/script/PlayerAI.bf"]
+            int strDisp = *(int*)(matchAddr + 10);
+            nint strAddr = matchAddr + 14 + strDisp;
+            string? path = Marshal.PtrToStringAnsi(strAddr);
+            if (!string.Equals(path, "battle/script/PlayerAI.bf", StringComparison.OrdinalIgnoreCase))
+                return;
+
+            // +40: 48 89 05 [disp32] -> mov [gPlayerAiBuf], rax
+            if (*(byte*)(matchAddr + 40) == 0x48 && *(byte*)(matchAddr + 41) == 0x89 && *(byte*)(matchAddr + 42) == 0x05)
+            {
+                int bufDisp = *(int*)(matchAddr + 43);
+                _playerAiBufPtrAddr = matchAddr + 47 + bufDisp;
+                if (_config.EnableDebugLogging)
+                    StartOneShotPlayerAiRamCheck();
+            }
+        }
+        catch
+        {
+            // Diagnostic pointer resolution is best-effort.
+        }
+    }
+
+    private void StartOneShotPlayerAiRamCheck()
+    {
+        if (_ramCheckStarted || _playerAiBufPtrAddr == 0)
+            return;
+        _ramCheckStarted = true;
+
+        var thread = new Thread(() =>
+        {
+            // Wait up to 3 minutes (checking once per second, 0% CPU impact) until PlayerAI.bf loads into RAM
+            for (int i = 0; i < 180; i++)
+            {
+                if (!_config.EnableDebugLogging)
+                {
+                    Thread.Sleep(2000);
+                    continue;
+                }
+
+                nint buf = *(nint*)_playerAiBufPtrAddr;
+                if (buf != 0)
+                {
+                    try
+                    {
+                        uint rawSize = *(uint*)(buf + 4);
+                        uint rawMagic = *(uint*)(buf + 8);
+                        // Header may be big-endian before first Script_Load or little-endian after in-place swap
+                        uint fileSize = rawMagic == 0x30574C46u ? BinaryPrimitives.ReverseEndianness(rawSize) : rawSize;
+                        bool slotIntact = _patchedFnSlot != null && *_patchedFnSlot == _installedFnPtr;
+                        string tag = fileSize == 28128 ? "WARNING: VANILLA PlayerAI.bf LOADED!" : "MOD PlayerAI.bf ACTIVE";
+                        string diag = $"[TacticsOverhaul] RAM check: PlayerAI.bf @ 0x{buf:X}, size={fileSize} B ({tag}), hookSlotIntact={slotIntact}";
+                        _logger?.WriteLineAsync(diag, fileSize == 28128 ? Color.OrangeRed : Color.LimeGreen);
+                        if (_config.LogToFile)
+                            EnqueueFileLine(diag);
+                    }
+                    catch
+                    {
+                        // Never crash on diagnostic read.
+                    }
+                    return;
+                }
+
+                Thread.Sleep(1000);
+            }
+        })
+        {
+            Name = "TacticsOverhaul.RamCheck",
+            IsBackground = true,
+            Priority = ThreadPriority.BelowNormal
+        };
+        thread.Start();
     }
 
     private void InstallCommHook(nint scanAddr)
@@ -118,7 +213,6 @@ public sealed unsafe class Mod : IMod
                 return;
             }
 
-            // Validate DBG_PUT arg count (1) and dynamically resolve GetIntArg from AI_RND (table[2][0])
             CommEntry* dbgPutEntry = &commonSec.Entries[DbgPutIndex];
             if (dbgPutEntry->ArgCount != 1)
             {
@@ -150,12 +244,14 @@ public sealed unsafe class Mod : IMod
 
             _originalFnPtr = *slot;
             *slot = newFnPtr;
+            _installedFnPtr = newFnPtr;
             _patchedFnSlot = slot;
             VirtualProtect((IntPtr)slot, (UIntPtr)IntPtr.Size, oldProtect, out _);
 
             if (_config.EnableDebugLogging)
             {
                 AnnounceEnabled();
+                StartOneShotPlayerAiRamCheck();
             }
         }
         catch (Exception ex)
@@ -166,6 +262,7 @@ public sealed unsafe class Mod : IMod
 
     private int OnDbgPut()
     {
+        // Fast path when logging is disabled: single boolean check (~1 ns, zero allocations, zero I/O)
         if (!_config.EnableDebugLogging || _getIntArg == null)
             return 1;
 
@@ -178,7 +275,7 @@ public sealed unsafe class Mod : IMod
                 string info = $"[TacticsOverhaul] First telemetry packet received (raw={arg}).";
                 _logger?.WriteLineAsync(info, Color.LimeGreen);
                 if (_config.LogToFile)
-                    AppendToLogFile(info);
+                    EnqueueFileLine(info);
             }
 
             if (arg < 100_000_000 || arg >= 400_000_000)
@@ -189,7 +286,7 @@ public sealed unsafe class Mod : IMod
                     string warn = $"[TacticsOverhaul] Unexpected DBG_PUT raw arg={arg} (0x{arg:X8})";
                     _logger?.WriteLineAsync(warn, Color.Orange);
                     if (_config.LogToFile)
-                        AppendToLogFile(warn);
+                        EnqueueFileLine(warn);
                 }
                 return 1;
             }
@@ -200,7 +297,7 @@ public sealed unsafe class Mod : IMod
                 _logger?.WriteLineAsync(line, Color.LightSkyBlue);
                 if (_config.LogToFile)
                 {
-                    AppendToLogFile(line);
+                    EnqueueFileLine(line);
                 }
             }
         }
@@ -212,7 +309,7 @@ public sealed unsafe class Mod : IMod
                 string err = $"[TacticsOverhaul] Error in OnDbgPut: {ex.GetType().Name}: {ex.Message}";
                 _logger?.WriteLineAsync(err, Color.OrangeRed);
                 if (_config.LogToFile)
-                    AppendToLogFile(err);
+                    EnqueueFileLine(err);
             }
         }
 
@@ -227,10 +324,11 @@ public sealed unsafe class Mod : IMod
             if (_config.EnableDebugLogging)
             {
                 AnnounceEnabled();
+                StartOneShotPlayerAiRamCheck();
             }
             else
             {
-                _logger?.WriteLine("[TacticsOverhaul] Debug logging DISABLED.", Color.Gray);
+                _logger?.WriteLineAsync("[TacticsOverhaul] Debug logging DISABLED.", Color.Gray);
             }
         }
     }
@@ -239,34 +337,70 @@ public sealed unsafe class Mod : IMod
     {
         string fileHint = _config.LogToFile ? $" (file: {_logFilePath})" : " (console only)";
         string msg = $"[TacticsOverhaul] Debug logging ENABLED{fileHint} | Hook slot=0x{(nint)_patchedFnSlot:X}, orig=0x{_originalFnPtr:X}, GetIntArg=0x{_getIntArgAddr:X}";
-        _logger?.WriteLine(msg, Color.LimeGreen);
+        _logger?.WriteLineAsync(msg, Color.LimeGreen);
         if (_config.LogToFile)
         {
-            AppendToLogFile(msg);
+            EnqueueFileLine(msg);
         }
     }
 
-    private void AppendToLogFile(string line)
+    private void EnsureWriterThreadStarted()
     {
-        try
+        if (_writerStarted)
+            return;
+
+        lock (_writerInitLock)
         {
-            lock (_logLock)
+            if (_writerStarted)
+                return;
+            _writerStarted = true;
+
+            var thread = new Thread(FileWriterLoop)
             {
+                Name = "TacticsOverhaul.LogWriter",
+                IsBackground = true,
+                Priority = ThreadPriority.BelowNormal
+            };
+            thread.Start();
+        }
+    }
+
+    private void EnqueueFileLine(string line)
+    {
+        EnsureWriterThreadStarted();
+        _fileQueue.Enqueue(line);
+        _fileSignal.Set();
+    }
+
+    private void FileWriterLoop()
+    {
+        while (true)
+        {
+            _fileSignal.WaitOne();
+            try
+            {
+                using var stream = new FileStream(_logFilePath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+                using var writer = new StreamWriter(stream);
+
                 if (!_wroteSessionHeader)
                 {
                     _wroteSessionHeader = true;
-                    string header = $"{Environment.NewLine}=== Tactics Overhaul Debug Log Session ({DateTime.Now:yyyy-MM-dd HH:mm:ss}) ==={Environment.NewLine}";
-                    File.AppendAllText(_logFilePath, header);
+                    writer.WriteLine();
+                    writer.WriteLine($"=== Tactics Overhaul Debug Log Session ({DateTime.Now:yyyy-MM-dd HH:mm:ss}) ===");
                 }
-                File.AppendAllText(_logFilePath, line + Environment.NewLine);
+
+                while (_fileQueue.TryDequeue(out string? line))
+                {
+                    writer.WriteLine(line);
+                }
             }
-        }
-        catch (Exception ex)
-        {
-            if (_errorCount < 10)
+            catch (Exception ex)
             {
-                _errorCount++;
-                _logger?.WriteLineAsync($"[TacticsOverhaul] Warning: Failed writing log file '{_logFilePath}': {ex.Message}", Color.Orange);
+                if (_errorCount < 10)
+                {
+                    _errorCount++;
+                    _logger?.WriteLineAsync($"[TacticsOverhaul] Warning: Failed writing log file '{_logFilePath}': {ex.Message}", Color.Orange);
+                }
             }
         }
     }

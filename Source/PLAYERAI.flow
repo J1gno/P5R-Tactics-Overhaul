@@ -526,6 +526,11 @@ void ScanActorCapabilities()
 // ============================================================================
 void CommitSkillTarget(int skillId, int targetUid)
 {
+    if ((skillId <= 0) || (targetUid == -1))
+    {
+        return;
+    }
+
     gChosenSkill = skillId;
     gChosenTarget = targetUid;
     gDecisionState = 1;
@@ -691,13 +696,7 @@ int FindSafeTargetForAttr(int attr, int preferHighHp)
         return uid;
     }
 
-    // 4. Highest-level / lowest-HP general enemy if safe
-    uid = AI_GET_UNILVMAX_EN();
-    if (IsTargetSafeForAttr(uid, attr) == 1)
-    {
-        return uid;
-    }
-
+    // 4. Lowest-HP general enemy if safe (avoid AI_GET_UNILVMAX_EN which has an engine argc mismatch in P5R)
     uid = AI_GET_UNIHPMIN_EN();
     if (IsTargetSafeForAttr(uid, attr) == 1)
     {
@@ -871,15 +870,6 @@ int TryWeightedBatonPass(int tacticMode)
                     }
                 }
 
-                // Factor D: Live Technical Combo Follow-up (+65, barrier & Shock verified, includes Knowing the Heart natively)
-                if ((AI_CHK_FRIDTECH(id) == 1) && (hasMagicReflect == 0))
-                {
-                    if ((allyIsPhysOnly == 0) || ((hasPhysReflect == 0) && (AI_CHK_ENBAD(0x04) == 0)))
-                    {
-                        score = score + 65;
-                    }
-                }
-
                 // Factor E: Primed Charge / Concentrate Burst Ready (+55)
                 if ((AI_CHK_FRIDHOJO(id, 0x0100) == 1) && (hasPhysReflect == 0) && (gIsNoPhysZone == 0))
                 {
@@ -969,7 +959,7 @@ int TryGuidingTendril()
 
     if ((gStandingCount >= 2) && (AI_CHK_MYABLESKIL(299) == 1))
     {
-        uid = AI_GET_UNILVMAX_EN();
+        uid = AI_GET_UNIHPMIN_EN();
         if (uid != -1)
         {
             gLogReason = 6;
@@ -1871,11 +1861,7 @@ int TrySupportAndUtility(int defensiveFirst)
     }
 
     gLogReason = 16;
-    bossTarget = AI_GET_UNILVMAX_EN();
-    if (bossTarget == -1)
-    {
-        bossTarget = AI_GET_UNIHPMIN_EN();
-    }
+    bossTarget = AI_GET_UNIHPMIN_EN();
 
     // 1. All-Stat Party Buffs & All-Stat Debuffs (90-SP Royal mega-skills gated to Boss battles!)
     if ((gIsBossBattle == 1) && (AI_CHK_MYABLESKIL(293) == 1)) // Hyakka Ryouran (90 SP, rk=0)
@@ -2079,7 +2065,7 @@ int TryElementalBreak()
         return 0;
     }
 
-    targetUid = AI_GET_UNILVMAX_EN();
+    targetUid = AI_GET_UNIHPMIN_EN();
     if (targetUid == -1)
     {
         return 0;
@@ -2202,7 +2188,7 @@ int TryRoyalUniqueAndAlmightyOffense(int physHpFloor, int magicMode)
             }
             if ((gIsBossBattle == 1) || (gHasConcActive == 1))
             {
-                uid = AI_GET_UNILVMAX_EN();
+                uid = AI_GET_UNIHPMIN_EN();
                 if (uid != -1)
                 {
                     CommitSkillTarget(297, uid);
@@ -2216,7 +2202,7 @@ int TryRoyalUniqueAndAlmightyOffense(int physHpFloor, int magicMode)
         {
             if ((AI_CHK_MYABLESKIL(72) == 1) && ((gEnemyCount >= 2) || (gHasConcActive == 1) || (AI_CHK_ENHOJO(0x8000) == 1) || (gIsBossBattle == 1)))
             {
-                uid = AI_GET_UNILVMAX_EN();
+                uid = AI_GET_UNIHPMIN_EN();
                 if (uid != -1)
                 {
                     CommitSkillTarget(72, uid);
@@ -2225,7 +2211,7 @@ int TryRoyalUniqueAndAlmightyOffense(int physHpFloor, int magicMode)
             }
             if ((AI_CHK_MYABLESKIL(71) == 1) && ((gEnemyCount >= 2) || (gHasConcActive == 1) || (AI_CHK_ENHOJO(0x8000) == 1)))
             {
-                uid = AI_GET_UNILVMAX_EN();
+                uid = AI_GET_UNIHPMIN_EN();
                 if (uid != -1)
                 {
                     CommitSkillTarget(71, uid);
@@ -2234,7 +2220,7 @@ int TryRoyalUniqueAndAlmightyOffense(int physHpFloor, int magicMode)
             }
             if ((AI_CHK_MYABLESKIL(70) == 1) && ((gEnemyCount >= 2) || (AI_CHK_ENHOJO(0x8000) == 1)))
             {
-                uid = AI_GET_UNILVMAX_EN();
+                uid = AI_GET_UNIHPMIN_EN();
                 if (uid != -1)
                 {
                     CommitSkillTarget(70, uid);
@@ -2736,17 +2722,21 @@ int TrySafeFinisherOrFreeAttack()
 {
     int uid;
 
-    // 1. Gun kill finisher (0 SP)
+    // 1. Gun kill finisher (0 SP; avoid AI_TAR_GUN_KILL_EN which has an engine argc mismatch in P5R)
     if ((gBattleLock != 1) && (gDisableFinisher == 0) && (AI_GET_BULLET() > 0) && (AI_CHK_GUN_KILL_EN() == 1))
     {
         if ((AI_CHK_ENHOJO(0x4000) == 0) && ((gCapAoeGun == 0) || (IsAoESafeForAttr(1) == 1) || (gEnemyCount == 1)))
         {
-            AI_ACT_GUN();
-            AI_TAR_GUN_KILL_EN();
-            gDecisionState = 2;
-            gLogReason = 23;
-            gLogVal = 1;
-            return 1;
+            uid = FindSafeTargetForAttr(1, 0);
+            if (uid != -1)
+            {
+                AI_ACT_GUN();
+                AI_TAR_UID(uid);
+                gDecisionState = 2;
+                gLogReason = 23;
+                gLogVal = 1;
+                return 1;
+            }
         }
     }
 

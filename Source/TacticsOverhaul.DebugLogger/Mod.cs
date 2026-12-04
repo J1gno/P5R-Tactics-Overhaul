@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Drawing;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Reloaded.Memory.SigScan.ReloadedII.Interfaces;
 using Reloaded.Mod.Interfaces;
@@ -16,6 +17,14 @@ public sealed unsafe class Mod : IMod
     private const string PlayerAiLoaderSignature = "48 8D 95 D0 03 00 00 48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 63 9D D0 03 00 00 48 8B F8";
     private const int DbgPutIndex = 0x6B;
     private const uint PageReadWrite = 0x04;
+    private const int ScriptCtxSpOffset = 0x2C;
+    private const int ScriptCtxTypesOffset = 0x30;
+    private const int ScriptCtxValuesOffset = 0x60;
+    private const int ScriptCtxMaxStack = 48;
+
+    private static Mod? s_instance;
+    private static nint s_currentScriptCtxPtrAddr;
+    private static volatile bool s_loggingEnabled;
 
     [StructLayout(LayoutKind.Sequential, Pack = 8)]
     private struct CommSection
@@ -31,12 +40,6 @@ public sealed unsafe class Mod : IMod
         public ulong ArgCount;
         public IntPtr Name;
     }
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate int DbgPutDelegate();
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate int GetIntArgDelegate(int index);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool VirtualProtect(IntPtr lpAddress, UIntPtr dwSize, uint flNewProtect, out uint lpflOldProtect);
@@ -58,12 +61,9 @@ public sealed unsafe class Mod : IMod
     private int _unexpectedPacketCount;
     private int _errorCount;
 
-    private DbgPutDelegate? _dbgPutDelegate;
-    private GetIntArgDelegate? _getIntArg;
     private IntPtr* _patchedFnSlot;
     private IntPtr _originalFnPtr;
     private IntPtr _installedFnPtr;
-    private nint _getIntArgAddr;
     private nint _playerAiBufPtrAddr;
     private bool _ramCheckStarted;
 
@@ -78,6 +78,7 @@ public sealed unsafe class Mod : IMod
         var configurator = new Configurator(configDir);
         configurator.SetModDirectory(_modDir);
         _config = configurator.GetConfig();
+        s_loggingEnabled = _config.EnableDebugLogging;
         _config.ConfigurationUpdated += OnConfigUpdated;
 
         if (!_modLoader.GetController<IStartupScanner>().TryGetTarget(out var startupScanner) || startupScanner == null)
@@ -199,17 +200,10 @@ public sealed unsafe class Mod : IMod
 
             CommSection* sections = (CommSection*)sectionTableAddr;
             CommSection commonSec = sections[0];
-            CommSection aiSec = sections[2];
 
             if (commonSec.Entries == null || commonSec.Count <= DbgPutIndex)
             {
                 _logger?.WriteLine("[TacticsOverhaul] Warning: Invalid Common COMM table layout; Debug Logger hook skipped.", Color.Orange);
-                return;
-            }
-
-            if (aiSec.Entries == null || aiSec.Count == 0 || aiSec.Entries[0].FnPtr == IntPtr.Zero)
-            {
-                _logger?.WriteLine("[TacticsOverhaul] Warning: Invalid AI COMM table layout; Debug Logger hook skipped.", Color.Orange);
                 return;
             }
 
@@ -220,20 +214,22 @@ public sealed unsafe class Mod : IMod
                 return;
             }
 
-            nint aiRndFn = aiSec.Entries[0].FnPtr;
-            if (*(byte*)(aiRndFn + 8) != 0xE8)
+            // +25: 48 89 1D [disp32] -> mov [gCurrentScriptContext], rbx
+            if (*(byte*)(scanAddr + 25) != 0x48 || *(byte*)(scanAddr + 26) != 0x89 || *(byte*)(scanAddr + 27) != 0x1D)
             {
-                _logger?.WriteLine("[TacticsOverhaul] Warning: Could not verify GetIntArg call in AI_RND; Debug Logger hook skipped.", Color.Orange);
+                _logger?.WriteLine("[TacticsOverhaul] Warning: Could not verify ScriptContext global in COMM dispatcher; Debug Logger hook skipped.", Color.Orange);
                 return;
             }
 
-            int relCall = *(int*)(aiRndFn + 9);
-            nint getIntArgAddr = aiRndFn + 13 + relCall;
-            _getIntArgAddr = getIntArgAddr;
+            int ctxDisp = *(int*)(scanAddr + 28);
+            nint scriptCtxPtrAddr = scanAddr + 32 + ctxDisp;
 
-            _getIntArg = Marshal.GetDelegateForFunctionPointer<GetIntArgDelegate>(getIntArgAddr);
-            _dbgPutDelegate = OnDbgPut;
-            IntPtr newFnPtr = Marshal.GetFunctionPointerForDelegate(_dbgPutDelegate);
+            s_instance = this;
+            s_currentScriptCtxPtrAddr = scriptCtxPtrAddr;
+            s_loggingEnabled = _config.EnableDebugLogging;
+
+            delegate* unmanaged[Cdecl]<int> hookPtr = &OnDbgPutNative;
+            IntPtr newFnPtr = (IntPtr)hookPtr;
 
             IntPtr* slot = &dbgPutEntry->FnPtr;
             if (!VirtualProtect((IntPtr)slot, (UIntPtr)IntPtr.Size, PageReadWrite, out uint oldProtect))
@@ -260,15 +256,44 @@ public sealed unsafe class Mod : IMod
         }
     }
 
-    private int OnDbgPut()
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static int OnDbgPutNative()
     {
-        // Fast path when logging is disabled: single boolean check (~1 ns, zero allocations, zero I/O)
-        if (!_config.EnableDebugLogging || _getIntArg == null)
+        // Fast path when logging is disabled: single volatile read (~1 ns, zero allocations, zero native calls)
+        if (!s_loggingEnabled || s_currentScriptCtxPtrAddr == 0)
             return 1;
 
         try
         {
-            int arg = _getIntArg(0);
+            // Read arg0 directly from P5R's FlowScript VM stack (avoids calling Denuvo-virtualized GetIntArg)
+            nint ctx = *(nint*)s_currentScriptCtxPtrAddr;
+            if (ctx == 0)
+                return 1;
+
+            int sp = *(int*)(ctx + ScriptCtxSpOffset);
+            if (sp < 1 || sp > ScriptCtxMaxStack)
+                return 1;
+
+            int topIdx = sp - 1;
+            byte topType = *(byte*)(ctx + ScriptCtxTypesOffset + topIdx);
+            if (topType != 0)
+                return 1;
+
+            int arg = *(int*)(ctx + ScriptCtxValuesOffset + (topIdx * 8));
+            s_instance?.HandleDbgPut(arg);
+        }
+        catch
+        {
+            // Never allow an exception to cross the unmanaged boundary.
+        }
+
+        return 1;
+    }
+
+    private void HandleDbgPut(int arg)
+    {
+        try
+        {
             if (!_sawFirstPacket)
             {
                 _sawFirstPacket = true;
@@ -288,7 +313,7 @@ public sealed unsafe class Mod : IMod
                     if (_config.LogToFile)
                         EnqueueFileLine(warn);
                 }
-                return 1;
+                return;
             }
 
             string? line = _decoder.Feed(arg);
@@ -306,14 +331,12 @@ public sealed unsafe class Mod : IMod
             if (_errorCount < 10)
             {
                 _errorCount++;
-                string err = $"[TacticsOverhaul] Error in OnDbgPut: {ex.GetType().Name}: {ex.Message}";
+                string err = $"[TacticsOverhaul] Error in HandleDbgPut: {ex.GetType().Name}: {ex.Message}";
                 _logger?.WriteLineAsync(err, Color.OrangeRed);
                 if (_config.LogToFile)
                     EnqueueFileLine(err);
             }
         }
-
-        return 1;
     }
 
     private void OnConfigUpdated(IUpdatableConfigurable updated)
@@ -321,6 +344,7 @@ public sealed unsafe class Mod : IMod
         if (updated is Config cfg)
         {
             _config = cfg;
+            s_loggingEnabled = _config.EnableDebugLogging;
             if (_config.EnableDebugLogging)
             {
                 AnnounceEnabled();
@@ -336,7 +360,7 @@ public sealed unsafe class Mod : IMod
     private void AnnounceEnabled()
     {
         string fileHint = _config.LogToFile ? $" (file: {_logFilePath})" : " (console only)";
-        string msg = $"[TacticsOverhaul] Debug logging ENABLED{fileHint} | Hook slot=0x{(nint)_patchedFnSlot:X}, orig=0x{_originalFnPtr:X}, GetIntArg=0x{_getIntArgAddr:X}";
+        string msg = $"[TacticsOverhaul] Debug logging ENABLED{fileHint} | Hook slot=0x{(nint)_patchedFnSlot:X}, orig=0x{_originalFnPtr:X}, ctxGlobal=0x{s_currentScriptCtxPtrAddr:X}";
         _logger?.WriteLineAsync(msg, Color.LimeGreen);
         if (_config.LogToFile)
         {

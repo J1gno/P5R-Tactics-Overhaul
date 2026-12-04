@@ -17,14 +17,24 @@ public sealed unsafe class Mod : IMod
     private const string PlayerAiLoaderSignature = "48 8D 95 D0 03 00 00 48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 63 9D D0 03 00 00 48 8B F8";
     private const int DbgPutIndex = 0x6B;
     private const uint PageReadWrite = 0x04;
+    private const int ScriptCtxPcOffset = 0x28;
     private const int ScriptCtxSpOffset = 0x2C;
     private const int ScriptCtxTypesOffset = 0x30;
     private const int ScriptCtxValuesOffset = 0x60;
+    private const int ScriptCtxHeaderOffset = 0x1E0;
+    private const int ScriptCtxCodeOffset = 0x200;
     private const int ScriptCtxMaxStack = 48;
 
     private static Mod? s_instance;
+    private static nint s_mainModuleBase;
     private static nint s_currentScriptCtxPtrAddr;
     private static volatile bool s_loggingEnabled;
+    private static volatile bool s_logToFile;
+    private static string s_logFilePath = string.Empty;
+    private static int s_dbgPutCalls;
+    private static int s_lastDbgPutArg;
+    private static int s_crashLogCount;
+    private static nint s_vehHandle;
 
     [StructLayout(LayoutKind.Sequential, Pack = 8)]
     private struct CommSection
@@ -41,8 +51,33 @@ public sealed unsafe class Mod : IMod
         public IntPtr Name;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ExceptionRecord
+    {
+        public uint ExceptionCode;
+        public uint ExceptionFlags;
+        public nint ExceptionRecordPtr;
+        public nint ExceptionAddress;
+        public uint NumberParameters;
+        public nint Info0;
+        public nint Info1;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ExceptionPointers
+    {
+        public ExceptionRecord* ExceptionRecord;
+        public nint ContextRecord;
+    }
+
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool VirtualProtect(IntPtr lpAddress, UIntPtr dwSize, uint flNewProtect, out uint lpflOldProtect);
+
+    [DllImport("kernel32.dll")]
+    private static extern nint AddVectoredExceptionHandler(uint first, delegate* unmanaged[Stdcall]<ExceptionPointers*, int> handler);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint RemoveVectoredExceptionHandler(nint handle);
 
     private IModLoader? _modLoader;
     private ILogger? _logger;
@@ -73,12 +108,14 @@ public sealed unsafe class Mod : IMod
         _logger = (ILogger)_modLoader.GetLogger();
         _modDir = _modLoader.GetDirectoryForModId(modConfig.ModId);
         _logFilePath = Path.Combine(_modDir, "TacticsOverhaul_Debug.log");
+        s_logFilePath = _logFilePath;
 
         string configDir = _modLoader.GetModConfigDirectory(modConfig.ModId);
         var configurator = new Configurator(configDir);
         configurator.SetModDirectory(_modDir);
         _config = configurator.GetConfig();
         s_loggingEnabled = _config.EnableDebugLogging;
+        s_logToFile = _config.LogToFile;
         _config.ConfigurationUpdated += OnConfigUpdated;
 
         if (!_modLoader.GetController<IStartupScanner>().TryGetTarget(out var startupScanner) || startupScanner == null)
@@ -88,6 +125,9 @@ public sealed unsafe class Mod : IMod
         }
 
         nint baseAddress = Process.GetCurrentProcess().MainModule!.BaseAddress;
+        s_mainModuleBase = baseAddress;
+        if (_config.EnableDebugLogging)
+            EnsureCrashHandlerInstalled();
         startupScanner.AddMainModuleScan(CommTableSignature, result =>
         {
             if (!result.Found)
@@ -280,6 +320,8 @@ public sealed unsafe class Mod : IMod
                 return 1;
 
             int arg = *(int*)(ctx + ScriptCtxValuesOffset + (topIdx * 8));
+            Interlocked.Increment(ref s_dbgPutCalls);
+            s_lastDbgPutArg = arg;
             s_instance?.HandleDbgPut(arg);
         }
         catch
@@ -288,6 +330,76 @@ public sealed unsafe class Mod : IMod
         }
 
         return 1;
+    }
+
+    private static void EnsureCrashHandlerInstalled()
+    {
+        if (s_vehHandle != 0)
+            return;
+
+        delegate* unmanaged[Stdcall]<ExceptionPointers*, int> handler = &OnVectoredException;
+        s_vehHandle = AddVectoredExceptionHandler(1, handler);
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
+    private static int OnVectoredException(ExceptionPointers* ep)
+    {
+        if (!s_loggingEnabled || ep == null || ep->ExceptionRecord == null)
+            return 0;
+
+        uint code = ep->ExceptionRecord->ExceptionCode;
+        // Only log fatal native crash exceptions; ignore CLR/C++/debugger/benign exceptions
+        if (code != 0xC0000005u && code != 0xC0000094u && code != 0xC00000FDu &&
+            code != 0xC000001Du && code != 0xC0000409u && code != 0xC0000602u && code != 0xC0000096u)
+            return 0;
+
+        if (Interlocked.Increment(ref s_crashLogCount) > 8)
+            return 0;
+
+        try
+        {
+            nint rip = ep->ExceptionRecord->ExceptionAddress;
+            long rva = rip - s_mainModuleBase;
+            nint rwFlag = ep->ExceptionRecord->Info0;
+            nint faultAddr = ep->ExceptionRecord->Info1;
+
+            string scriptInfo = "scriptCtx=0";
+            if (s_currentScriptCtxPtrAddr != 0)
+            {
+                nint ctx = *(nint*)s_currentScriptCtxPtrAddr;
+                if (ctx != 0)
+                {
+                    int pc = *(int*)(ctx + ScriptCtxPcOffset);
+                    int sp = *(int*)(ctx + ScriptCtxSpOffset);
+                    nint codePtr = *(nint*)(ctx + ScriptCtxCodeOffset);
+                    nint hdrPtr = *(nint*)(ctx + ScriptCtxHeaderOffset);
+                    string insnStr = "";
+                    if (codePtr != 0 && pc >= 0 && pc < 65536)
+                    {
+                        ushort rawOp = *(ushort*)(codePtr + (pc * 4));
+                        ushort rawOper = *(ushort*)(codePtr + (pc * 4) + 2);
+                        bool be = hdrPtr != 0 && ((*(byte*)(hdrPtr + 0x18)) & 1) != 0;
+                        ushort op = be ? BinaryPrimitives.ReverseEndianness(rawOp) : rawOp;
+                        ushort oper = be ? BinaryPrimitives.ReverseEndianness(rawOper) : rawOper;
+                        insnStr = $" op={op} oper=0x{oper:X4}";
+                    }
+                    scriptInfo = $"scriptCtx=0x{ctx:X} pc={pc} sp={sp}{insnStr}";
+                }
+            }
+
+            string line = $"[TacticsOverhaul] CRASH! code=0x{code:X8} rip=0x{rip:X} (P5R+0x{rva:X}) rw={rwFlag} addr=0x{faultAddr:X} | {scriptInfo} | dbgPutCalls={s_dbgPutCalls} lastArg={s_lastDbgPutArg}";
+            if (s_logToFile && !string.IsNullOrEmpty(s_logFilePath))
+            {
+                File.AppendAllText(s_logFilePath, line + Environment.NewLine);
+            }
+            s_instance?._logger?.WriteLine(line, Color.OrangeRed);
+        }
+        catch
+        {
+            // Never interfere with exception dispatch.
+        }
+
+        return 0; // EXCEPTION_CONTINUE_SEARCH
     }
 
     private void HandleDbgPut(int arg)
@@ -345,8 +457,10 @@ public sealed unsafe class Mod : IMod
         {
             _config = cfg;
             s_loggingEnabled = _config.EnableDebugLogging;
+            s_logToFile = _config.LogToFile;
             if (_config.EnableDebugLogging)
             {
+                EnsureCrashHandlerInstalled();
                 AnnounceEnabled();
                 StartOneShotPlayerAiRamCheck();
             }
@@ -409,7 +523,8 @@ public sealed unsafe class Mod : IMod
                 if (!_wroteSessionHeader)
                 {
                     _wroteSessionHeader = true;
-                    writer.WriteLine();
+                    if (stream.Length > 0)
+                        writer.WriteLine();
                     writer.WriteLine($"=== Tactics Overhaul Debug Log Session ({DateTime.Now:yyyy-MM-dd HH:mm:ss}) ===");
                 }
 

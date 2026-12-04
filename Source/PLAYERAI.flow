@@ -379,23 +379,26 @@ void AssessBattleState()
     gLowestAllyHpPct = gHpPct;
     gPartyHurtCount = 0;
 
-    jokerUid = AI_GET_UNI(0, 1);
-    if (jokerUid != -1)
+    if (AI_CHK_ID_FRTARGET(1) == 1)
     {
-        if ((gKoPresent == 0) || (AI_CHK_UNIBAD(jokerUid, 0x00080000) == 0))
+        jokerUid = AI_GET_UNI(0, 1);
+        if (jokerUid > 0)
         {
-            maxHp = AI_GET_P_MAX_HP(jokerUid);
-            if (maxHp > 0)
+            if ((gKoPresent == 0) || (AI_CHK_UNIBAD(jokerUid, 0x00080000) == 0))
             {
-                gJokerHpPct = (100 * AI_GET_P_NOW_HP(jokerUid)) / maxHp;
-                if (gJokerHpPct < gLowestAllyHpPct)
+                maxHp = AI_GET_P_MAX_HP(jokerUid);
+                if (maxHp > 0)
                 {
-                    gLowestAllyHpPct = gJokerHpPct;
-                    gLowestAllyUid = jokerUid;
-                }
-                if (gJokerHpPct <= 70)
-                {
-                    gPartyHurtCount = gPartyHurtCount + 1;
+                    gJokerHpPct = (100 * AI_GET_P_NOW_HP(jokerUid)) / maxHp;
+                    if (gJokerHpPct < gLowestAllyHpPct)
+                    {
+                        gLowestAllyHpPct = gJokerHpPct;
+                        gLowestAllyUid = jokerUid;
+                    }
+                    if (gJokerHpPct <= 70)
+                    {
+                        gPartyHurtCount = gPartyHurtCount + 1;
+                    }
                 }
             }
         }
@@ -526,7 +529,7 @@ void ScanActorCapabilities()
 // ============================================================================
 void CommitSkillTarget(int skillId, int targetUid)
 {
-    if ((skillId <= 0) || (targetUid == -1))
+    if ((skillId <= 0) || (targetUid <= 0))
     {
         return;
     }
@@ -539,7 +542,7 @@ void CommitSkillTarget(int skillId, int targetUid)
 
 int IsTargetSafeForAttr(int uid, int attr)
 {
-    if (uid == -1)
+    if (uid <= 0)
     {
         return 0;
     }
@@ -633,7 +636,7 @@ int IsAoESafeForAttr(int attr)
 
 int IsGunFireSafe(int uid)
 {
-    if ((uid == -1) || (gBattleLock == 1) || (AI_GET_BULLET() <= 0))
+    if ((uid <= 0) || (gBattleLock == 1) || (AI_GET_BULLET() <= 0))
     {
         return 0;
     }
@@ -696,15 +699,8 @@ int FindSafeTargetForAttr(int attr, int preferHighHp)
         return uid;
     }
 
-    // 4. Lowest-HP general enemy if safe (avoid AI_GET_UNILVMAX_EN which has an engine argc mismatch in P5R)
+    // 4. Lowest-HP general enemy if safe (avoid AI_GET_UNILVMAX_EN argc mismatch & AI_GET_UNINOMALNOTBAD which returns a count, not a UID)
     uid = AI_GET_UNIHPMIN_EN();
-    if (IsTargetSafeForAttr(uid, attr) == 1)
-    {
-        return uid;
-    }
-
-    // 5. Fallback non-immune enemy
-    uid = AI_GET_UNINOMALNOTBAD(attr);
     if (IsTargetSafeForAttr(uid, attr) == 1)
     {
         return uid;
@@ -1076,13 +1072,16 @@ int TryPartyHealing(int stThreshold, int aoeThreshold, int conserveMode)
     // Prioritize Joker whenever Joker is below threshold
     targetUid = gLowestAllyUid;
     targetPct = gLowestAllyHpPct;
-    jokerUid = AI_GET_UNI(0, 1);
-    if (jokerUid != -1)
+    if (AI_CHK_ID_FRTARGET(1) == 1)
     {
-        if ((AI_CHK_UNIBAD(jokerUid, 0x00080000) == 0) && (gJokerHpPct <= stThreshold))
+        jokerUid = AI_GET_UNI(0, 1);
+        if (jokerUid > 0)
         {
-            targetUid = jokerUid;
-            targetPct = gJokerHpPct;
+            if ((AI_CHK_UNIBAD(jokerUid, 0x00080000) == 0) && (gJokerHpPct <= stThreshold))
+            {
+                targetUid = jokerUid;
+                targetPct = gJokerHpPct;
+            }
         }
     }
 
@@ -1816,12 +1815,15 @@ int GetAliveJokerOrOffBuff(int hojoMask, int fallbackAny)
 {
     int uid;
 
-    uid = AI_GET_UNI(0, 1);
-    if (uid != -1)
+    if (AI_CHK_ID_FRTARGET(1) == 1)
     {
-        if ((AI_CHK_UNIBAD(uid, 0x00080000) == 0) && (AI_CHK_UNIHOJO(uid, hojoMask) == 0))
+        uid = AI_GET_UNI(0, 1);
+        if (uid > 0)
         {
-            return uid;
+            if ((AI_CHK_UNIBAD(uid, 0x00080000) == 0) && (AI_CHK_UNIHOJO(uid, hojoMask) == 0))
+            {
+                return uid;
+            }
         }
     }
 
@@ -2042,19 +2044,23 @@ int TrySupportAndUtility(int defensiveFirst)
     // Bleeding Dry Brush (184, rk=0): Absorb barrier (HOJO2 bit 2) - safe even vs Reaper!
     if (AI_CHK_MYABLESKIL(184) == 1)
     {
-        targetUid = AI_GET_UNI(0, 1);
-        if (targetUid != -1)
+        targetUid = -1;
+        if (AI_CHK_ID_FRTARGET(1) == 1)
         {
-            if ((AI_CHK_UNIBAD(targetUid, 0x00080000) == 1) || (AI_CHK_UNIHOJO2(targetUid, 2) == 1))
+            targetUid = AI_GET_UNI(0, 1);
+            if (targetUid > 0)
             {
-                targetUid = -1;
+                if ((AI_CHK_UNIBAD(targetUid, 0x00080000) == 1) || (AI_CHK_UNIHOJO2(targetUid, 2) == 1))
+                {
+                    targetUid = -1;
+                }
             }
         }
-        if (targetUid == -1)
+        if (targetUid <= 0)
         {
             targetUid = AI_GET_UNIHOJO2_OFF_FR(2);
         }
-        if (targetUid != -1)
+        if (targetUid > 0)
         {
             CommitSkillTarget(184, targetUid);
             return 1;

@@ -3,7 +3,7 @@ using System.Text;
 namespace TacticsOverhaul.DebugLogger;
 
 /// <summary>
-/// Stateful decoder for the 3-packet FlowScript DBG_PUT telemetry protocol:
+/// Stateful decoder for the 3-packet local FlowScript DBG_PUT turn log protocol:
 ///   Packet 1 (100,000,000..199,999,999): Header  = 100000000 + charId*1000000 + order*100000 + threat*10000 + boss*1000 + oneMore*100 + lock*10 + disaster
 ///   Packet 2 (200,000,000..299,999,999): Vitals  = 200000000 + hpPct*100000 + spPct*100 + enemyCount*10 + standingCount
 ///   Packet 3 (300,000,000..399,999,999): Action  = 300000000 + reason*10000 + val

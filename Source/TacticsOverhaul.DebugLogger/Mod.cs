@@ -14,7 +14,6 @@ namespace TacticsOverhaul.DebugLogger;
 public sealed unsafe class Mod : IMod
 {
     private const string CommTableSignature = "4C 8D 3D ?? ?? ?? ?? 8B F5";
-    private const string PlayerAiLoaderSignature = "48 8D 95 D0 03 00 00 48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 63 9D D0 03 00 00 48 8B F8";
     private const int DbgPutIndex = 0x6B;
     private const uint PageReadWrite = 0x04;
     private const int ScriptCtxPcOffset = 0x28;
@@ -92,15 +91,10 @@ public sealed unsafe class Mod : IMod
     private bool _writerStarted;
     private bool _wroteSessionHeader;
 
-    private bool _sawFirstPacket;
-    private int _unexpectedPacketCount;
     private int _errorCount;
 
     private IntPtr* _patchedFnSlot;
     private IntPtr _originalFnPtr;
-    private IntPtr _installedFnPtr;
-    private nint _playerAiBufPtrAddr;
-    private bool _ramCheckStarted;
 
     public void StartEx(IModLoaderV1 loader, IModConfigV1 modConfig)
     {
@@ -138,96 +132,11 @@ public sealed unsafe class Mod : IMod
 
             InstallCommHook(baseAddress + result.Offset);
         });
-
-        startupScanner.AddMainModuleScan(PlayerAiLoaderSignature, result =>
-        {
-            if (!result.Found)
-                return;
-
-            ResolvePlayerAiBufPtr(baseAddress + result.Offset);
-        });
     }
 
     public void Start(IModLoaderV1 loader)
     {
         // Reloaded-II calls StartEx for IModV2 implementations.
-    }
-
-    private void ResolvePlayerAiBufPtr(nint matchAddr)
-    {
-        try
-        {
-            // +7: 48 8D 0D [disp32] -> lea rcx, ["battle/script/PlayerAI.bf"]
-            int strDisp = *(int*)(matchAddr + 10);
-            nint strAddr = matchAddr + 14 + strDisp;
-            string? path = Marshal.PtrToStringAnsi(strAddr);
-            if (!string.Equals(path, "battle/script/PlayerAI.bf", StringComparison.OrdinalIgnoreCase))
-                return;
-
-            // +40: 48 89 05 [disp32] -> mov [gPlayerAiBuf], rax
-            if (*(byte*)(matchAddr + 40) == 0x48 && *(byte*)(matchAddr + 41) == 0x89 && *(byte*)(matchAddr + 42) == 0x05)
-            {
-                int bufDisp = *(int*)(matchAddr + 43);
-                _playerAiBufPtrAddr = matchAddr + 47 + bufDisp;
-                if (_config.EnableDebugLogging)
-                    StartOneShotPlayerAiRamCheck();
-            }
-        }
-        catch
-        {
-            // Diagnostic pointer resolution is best-effort.
-        }
-    }
-
-    private void StartOneShotPlayerAiRamCheck()
-    {
-        if (_ramCheckStarted || _playerAiBufPtrAddr == 0)
-            return;
-        _ramCheckStarted = true;
-
-        var thread = new Thread(() =>
-        {
-            // Wait up to 3 minutes (checking once per second, 0% CPU impact) until PlayerAI.bf loads into RAM
-            for (int i = 0; i < 180; i++)
-            {
-                if (!_config.EnableDebugLogging)
-                {
-                    Thread.Sleep(2000);
-                    continue;
-                }
-
-                nint buf = *(nint*)_playerAiBufPtrAddr;
-                if (buf != 0)
-                {
-                    try
-                    {
-                        uint rawSize = *(uint*)(buf + 4);
-                        uint rawMagic = *(uint*)(buf + 8);
-                        // Header may be big-endian before first Script_Load or little-endian after in-place swap
-                        uint fileSize = rawMagic == 0x30574C46u ? BinaryPrimitives.ReverseEndianness(rawSize) : rawSize;
-                        bool slotIntact = _patchedFnSlot != null && *_patchedFnSlot == _installedFnPtr;
-                        string tag = fileSize == 28128 ? "WARNING: VANILLA PlayerAI.bf LOADED!" : "MOD PlayerAI.bf ACTIVE";
-                        string diag = $"[TacticsOverhaul] RAM check: PlayerAI.bf @ 0x{buf:X}, size={fileSize} B ({tag}), hookSlotIntact={slotIntact}";
-                        _logger?.WriteLineAsync(diag, fileSize == 28128 ? Color.OrangeRed : Color.LimeGreen);
-                        if (_config.LogToFile)
-                            EnqueueFileLine(diag);
-                    }
-                    catch
-                    {
-                        // Never crash on diagnostic read.
-                    }
-                    return;
-                }
-
-                Thread.Sleep(1000);
-            }
-        })
-        {
-            Name = "TacticsOverhaul.RamCheck",
-            IsBackground = true,
-            Priority = ThreadPriority.BelowNormal
-        };
-        thread.Start();
     }
 
     private void InstallCommHook(nint scanAddr)
@@ -280,14 +189,12 @@ public sealed unsafe class Mod : IMod
 
             _originalFnPtr = *slot;
             *slot = newFnPtr;
-            _installedFnPtr = newFnPtr;
             _patchedFnSlot = slot;
             VirtualProtect((IntPtr)slot, (UIntPtr)IntPtr.Size, oldProtect, out _);
 
             if (_config.EnableDebugLogging)
             {
                 AnnounceEnabled();
-                StartOneShotPlayerAiRamCheck();
             }
         }
         catch (Exception ex)
@@ -339,6 +246,15 @@ public sealed unsafe class Mod : IMod
 
         delegate* unmanaged[Stdcall]<ExceptionPointers*, int> handler = &OnVectoredException;
         s_vehHandle = AddVectoredExceptionHandler(1, handler);
+    }
+
+    private static void RemoveCrashHandler()
+    {
+        nint handle = Interlocked.Exchange(ref s_vehHandle, 0);
+        if (handle != 0)
+        {
+            RemoveVectoredExceptionHandler(handle);
+        }
     }
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvStdcall) })]
@@ -404,30 +320,12 @@ public sealed unsafe class Mod : IMod
 
     private void HandleDbgPut(int arg)
     {
+        // Silently ignore DBG_PUT calls that are not part of Tactics Overhaul's turn log protocol.
+        if (arg < 100_000_000 || arg >= 400_000_000)
+            return;
+
         try
         {
-            if (!_sawFirstPacket)
-            {
-                _sawFirstPacket = true;
-                string info = $"[TacticsOverhaul] First telemetry packet received (raw={arg}).";
-                _logger?.WriteLineAsync(info, Color.LimeGreen);
-                if (_config.LogToFile)
-                    EnqueueFileLine(info);
-            }
-
-            if (arg < 100_000_000 || arg >= 400_000_000)
-            {
-                if (_unexpectedPacketCount < 10)
-                {
-                    _unexpectedPacketCount++;
-                    string warn = $"[TacticsOverhaul] Unexpected DBG_PUT raw arg={arg} (0x{arg:X8})";
-                    _logger?.WriteLineAsync(warn, Color.Orange);
-                    if (_config.LogToFile)
-                        EnqueueFileLine(warn);
-                }
-                return;
-            }
-
             string? line = _decoder.Feed(arg);
             if (line != null)
             {
@@ -462,10 +360,10 @@ public sealed unsafe class Mod : IMod
             {
                 EnsureCrashHandlerInstalled();
                 AnnounceEnabled();
-                StartOneShotPlayerAiRamCheck();
             }
             else
             {
+                RemoveCrashHandler();
                 _logger?.WriteLineAsync("[TacticsOverhaul] Debug logging DISABLED.", Color.Gray);
             }
         }
@@ -474,7 +372,7 @@ public sealed unsafe class Mod : IMod
     private void AnnounceEnabled()
     {
         string fileHint = _config.LogToFile ? $" (file: {_logFilePath})" : " (console only)";
-        string msg = $"[TacticsOverhaul] Debug logging ENABLED{fileHint} | Hook slot=0x{(nint)_patchedFnSlot:X}, orig=0x{_originalFnPtr:X}, ctxGlobal=0x{s_currentScriptCtxPtrAddr:X}";
+        string msg = $"[TacticsOverhaul] Debug logging ENABLED{fileHint}";
         _logger?.WriteLineAsync(msg, Color.LimeGreen);
         if (_config.LogToFile)
         {
@@ -554,6 +452,7 @@ public sealed unsafe class Mod : IMod
 
     public void Unload()
     {
+        RemoveCrashHandler();
         if (_patchedFnSlot != null && _originalFnPtr != IntPtr.Zero)
         {
             if (VirtualProtect((IntPtr)_patchedFnSlot, (UIntPtr)IntPtr.Size, PageReadWrite, out uint oldProtect))

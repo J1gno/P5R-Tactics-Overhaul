@@ -5,7 +5,7 @@ using Reloaded.Mod.Interfaces;
 
 namespace TacticsOverhaul.DebugLogger.Configuration;
 
-public sealed class Config : IUpdatableConfigurable
+public sealed class Config : IUpdatableConfigurable, IDisposable
 {
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {
@@ -59,19 +59,20 @@ public sealed class Config : IUpdatableConfigurable
             config = new Config();
         }
 
-        config.Initialize(filePath);
+        config.FilePath = filePath;
+        config.Save = config.SaveToDisk;
         if (!File.Exists(filePath))
         {
             config.SaveToDisk();
         }
+        config.StartWatcher(filePath);
         return config;
     }
 
-    private void Initialize(string filePath)
+    public void Dispose()
     {
-        FilePath = filePath;
-        Save = SaveToDisk;
-        StartWatcher(filePath);
+        _watcher?.Dispose();
+        _watcher = null;
     }
 
     public void SaveToDisk()
@@ -131,9 +132,13 @@ public sealed class Config : IUpdatableConfigurable
                     var updated = JsonSerializer.Deserialize<Config>(json, SerializerOptions);
                     if (updated != null)
                     {
+                        bool changed = updated.EnableDebugLogging != EnableDebugLogging || updated.LogToFile != LogToFile;
                         EnableDebugLogging = updated.EnableDebugLogging;
                         LogToFile = updated.LogToFile;
-                        ConfigurationUpdated?.Invoke(this);
+                        if (changed)
+                        {
+                            ConfigurationUpdated?.Invoke(this);
+                        }
                     }
                     return;
                 }

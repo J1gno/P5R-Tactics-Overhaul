@@ -33,6 +33,7 @@ public sealed unsafe class Mod : IMod
     private static int s_dbgPutCalls;
     private static int s_lastDbgPutArg;
     private static int s_crashLogCount;
+    private static readonly object s_vehLock = new();
     private static nint s_vehHandle;
 
     [StructLayout(LayoutKind.Sequential, Pack = 8)]
@@ -239,21 +240,31 @@ public sealed unsafe class Mod : IMod
         return 1;
     }
 
+    private static bool IsValidUserPtr(nint ptr) => (nuint)ptr >= 0x10000u && (nuint)ptr < 0x00007FFFFFFFFFFFu;
+
     private static void EnsureCrashHandlerInstalled()
     {
-        if (s_vehHandle != 0)
-            return;
+        lock (s_vehLock)
+        {
+            if (s_vehHandle != 0)
+                return;
 
-        delegate* unmanaged[Stdcall]<ExceptionPointers*, int> handler = &OnVectoredException;
-        s_vehHandle = AddVectoredExceptionHandler(1, handler);
+            // first=0 installs after CLR/SEH handlers so handled CLR/Denuvo exceptions are not logged as crashes.
+            delegate* unmanaged[Stdcall]<ExceptionPointers*, int> handler = &OnVectoredException;
+            s_vehHandle = AddVectoredExceptionHandler(0, handler);
+        }
     }
 
     private static void RemoveCrashHandler()
     {
-        nint handle = Interlocked.Exchange(ref s_vehHandle, 0);
-        if (handle != 0)
+        lock (s_vehLock)
         {
-            RemoveVectoredExceptionHandler(handle);
+            nint handle = s_vehHandle;
+            s_vehHandle = 0;
+            if (handle != 0)
+            {
+                RemoveVectoredExceptionHandler(handle);
+            }
         }
     }
 
@@ -264,8 +275,8 @@ public sealed unsafe class Mod : IMod
             return 0;
 
         uint code = ep->ExceptionRecord->ExceptionCode;
-        // Only log fatal native crash exceptions; ignore CLR/C++/debugger/benign exceptions
-        if (code != 0xC0000005u && code != 0xC0000094u && code != 0xC00000FDu &&
+        // Only log fatal native crashes (exclude 0xC00000FD stack overflow to avoid guard-page double-fault).
+        if (code != 0xC0000005u && code != 0xC0000094u &&
             code != 0xC000001Du && code != 0xC0000409u && code != 0xC0000602u && code != 0xC0000096u)
             return 0;
 
@@ -280,21 +291,21 @@ public sealed unsafe class Mod : IMod
             nint faultAddr = ep->ExceptionRecord->Info1;
 
             string scriptInfo = "scriptCtx=0";
-            if (s_currentScriptCtxPtrAddr != 0)
+            if (IsValidUserPtr(s_currentScriptCtxPtrAddr))
             {
                 nint ctx = *(nint*)s_currentScriptCtxPtrAddr;
-                if (ctx != 0)
+                if (IsValidUserPtr(ctx))
                 {
                     int pc = *(int*)(ctx + ScriptCtxPcOffset);
                     int sp = *(int*)(ctx + ScriptCtxSpOffset);
                     nint codePtr = *(nint*)(ctx + ScriptCtxCodeOffset);
                     nint hdrPtr = *(nint*)(ctx + ScriptCtxHeaderOffset);
                     string insnStr = "";
-                    if (codePtr != 0 && pc >= 0 && pc < 65536)
+                    if (IsValidUserPtr(codePtr) && pc >= 0 && pc < 65536)
                     {
                         ushort rawOp = *(ushort*)(codePtr + (pc * 4));
                         ushort rawOper = *(ushort*)(codePtr + (pc * 4) + 2);
-                        bool be = hdrPtr != 0 && ((*(byte*)(hdrPtr + 0x18)) & 1) != 0;
+                        bool be = IsValidUserPtr(hdrPtr) && ((*(byte*)(hdrPtr + 0x18)) & 1) != 0;
                         ushort op = be ? BinaryPrimitives.ReverseEndianness(rawOp) : rawOp;
                         ushort oper = be ? BinaryPrimitives.ReverseEndianness(rawOper) : rawOper;
                         insnStr = $" op={op} oper=0x{oper:X4}";
@@ -306,7 +317,9 @@ public sealed unsafe class Mod : IMod
             string line = $"[TacticsOverhaul] CRASH! code=0x{code:X8} rip=0x{rip:X} (P5R+0x{rva:X}) rw={rwFlag} addr=0x{faultAddr:X} | {scriptInfo} | dbgPutCalls={s_dbgPutCalls} lastArg={s_lastDbgPutArg}";
             if (s_logToFile && !string.IsNullOrEmpty(s_logFilePath))
             {
-                File.AppendAllText(s_logFilePath, line + Environment.NewLine);
+                using var stream = new FileStream(s_logFilePath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+                using var writer = new StreamWriter(stream);
+                writer.WriteLine(line);
             }
             s_instance?._logger?.WriteLine(line, Color.OrangeRed);
         }
@@ -330,7 +343,7 @@ public sealed unsafe class Mod : IMod
             if (line != null)
             {
                 _logger?.WriteLineAsync(line, Color.LightSkyBlue);
-                if (_config.LogToFile)
+                if (s_logToFile)
                 {
                     EnqueueFileLine(line);
                 }
@@ -338,12 +351,11 @@ public sealed unsafe class Mod : IMod
         }
         catch (Exception ex)
         {
-            if (_errorCount < 10)
+            if (Interlocked.Increment(ref _errorCount) <= 10)
             {
-                _errorCount++;
                 string err = $"[TacticsOverhaul] Error in HandleDbgPut: {ex.GetType().Name}: {ex.Message}";
                 _logger?.WriteLineAsync(err, Color.OrangeRed);
-                if (_config.LogToFile)
+                if (s_logToFile)
                     EnqueueFileLine(err);
             }
         }
@@ -426,16 +438,16 @@ public sealed unsafe class Mod : IMod
                     writer.WriteLine($"=== Tactics Overhaul Debug Log Session ({DateTime.Now:yyyy-MM-dd HH:mm:ss}) ===");
                 }
 
-                while (_fileQueue.TryDequeue(out string? line))
+                while (_fileQueue.TryPeek(out string? line))
                 {
                     writer.WriteLine(line);
+                    _fileQueue.TryDequeue(out _);
                 }
             }
             catch (Exception ex)
             {
-                if (_errorCount < 10)
+                if (Interlocked.Increment(ref _errorCount) <= 10)
                 {
-                    _errorCount++;
                     _logger?.WriteLineAsync($"[TacticsOverhaul] Warning: Failed writing log file '{_logFilePath}': {ex.Message}", Color.Orange);
                 }
             }
@@ -453,6 +465,7 @@ public sealed unsafe class Mod : IMod
     public void Unload()
     {
         RemoveCrashHandler();
+        _config.Dispose();
         if (_patchedFnSlot != null && _originalFnPtr != IntPtr.Zero)
         {
             if (VirtualProtect((IntPtr)_patchedFnSlot, (UIntPtr)IntPtr.Size, PageReadWrite, out uint oldProtect))
